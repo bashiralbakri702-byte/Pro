@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude local Room databases (may store remote server auth headers) and App Check debug prefs -->
+    <exclude domain="database" path="php_studio.db" />
+    <exclude domain="database" path="php_studio.db-wal" />
+    <exclude domain="database" path="php_studio.db-shm" />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

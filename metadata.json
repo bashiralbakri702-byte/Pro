@@ -1,0 +1,8 @@
+{
+  "name": "Remix PHP ستوديو",
+  "description": "بيئة تطوير وخادم محلي متكامل لتشغيل وإدارة مشاريع PHP مع محرر أكواد، متصفح معاينة، سجل أخطاء، ودعم SQLite و PDO محلياً.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
