@@ -274,6 +274,16 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         )
     }
 
+    private val fallbackHealthPingModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_ADVANCED_FLASH,
+            generationConfig = generationConfig {
+                maxOutputTokens = 8
+                temperature = 0.0f
+            },
+        )
+    }
+
     private var activeGenerationJob: Job? = null
     private var activeHealthJob: Job? = null
 
@@ -376,9 +386,37 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
             }
 
             val startedAt = SystemClock.elapsedRealtime()
+            val primaryTier = _uiState.value.modelTier
+            val primaryPingModel = if (primaryTier == AiModelTier.ADVANCED_FLASH) {
+                fallbackHealthPingModel
+            } else {
+                healthPingModel
+            }
             try {
-                val response = withTimeout(HEALTH_PING_TIMEOUT_MS) {
-                    healthPingModel.generateContent("OK")
+                var testedTier = primaryTier
+                val response = try {
+                    withTimeout(HEALTH_PING_TIMEOUT_MS) {
+                        primaryPingModel.generateContent("OK")
+                    }
+                } catch (primaryErr: Exception) {
+                    if (primaryErr is CancellationException) throw primaryErr
+                    if (isModelFallbackCandidate(primaryErr)) {
+                        testedTier = if (primaryTier == AiModelTier.FAST_LITE) {
+                            AiModelTier.ADVANCED_FLASH
+                        } else {
+                            AiModelTier.FAST_LITE
+                        }
+                        val secondaryModel = if (testedTier == AiModelTier.ADVANCED_FLASH) {
+                            fallbackHealthPingModel
+                        } else {
+                            healthPingModel
+                        }
+                        withTimeout(HEALTH_PING_TIMEOUT_MS) {
+                            secondaryModel.generateContent("OK")
+                        }
+                    } else {
+                        throw primaryErr
+                    }
                 }
                 val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
                 val ok = !response.text.isNullOrBlank()
@@ -386,12 +424,13 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                     val status = if (elapsed <= 2_500L) ConnectionStatus.FAST else ConnectionStatus.SLOW
                     _uiState.update {
                         it.copy(
+                            modelTier = testedTier,
                             health = it.health.copy(
                                 status = status,
                                 pingMs = elapsed,
-                                activeModelLabel = it.modelTier.badgeLabel,
+                                activeModelLabel = testedTier.badgeLabel,
                                 detailMessage = if (status == ConnectionStatus.FAST) {
-                                    "الاتصال ممتاز وسريع (${elapsed}ms) عبر Gemini 3.5 Flash-Lite."
+                                    "الاتصال ممتاز وسريع (${elapsed}ms) عبر ${testedTier.badgeLabel}."
                                 } else {
                                     "الاتصال يعمل لكن الشبكة بطيئة نسبياً (${elapsed}ms)."
                                 },
@@ -429,7 +468,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                         health = it.health.copy(
                             status = ConnectionStatus.ERROR,
                             pingMs = null,
-                            detailMessage = e.localizedMessage ?: "تعذر الوصول إلى خدمة Gemini AI.",
+                            detailMessage = formatCloudError(e),
                         ),
                     )
                 }
@@ -793,14 +832,19 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (attempt == 1 && activeTier == AiModelTier.ADVANCED_FLASH && accumulated.isEmpty()) {
-                    Log.w(TAG, "Advanced Flash failed (${e.message}); falling back to Flash-Lite.")
-                    activeTier = AiModelTier.FAST_LITE
+                if (attempt == 1 && accumulated.isEmpty() && isModelFallbackCandidate(e)) {
+                    val nextTier = if (activeTier == AiModelTier.ADVANCED_FLASH) {
+                        AiModelTier.FAST_LITE
+                    } else {
+                        AiModelTier.ADVANCED_FLASH
+                    }
+                    Log.w(TAG, "${activeTier.modelId} failed (${e.message}); falling back to ${nextTier.modelId}.")
+                    activeTier = nextTier
                     didFallback = true
                     _uiState.update { state ->
                         state.copy(
-                            modelTier = AiModelTier.FAST_LITE,
-                            statusBannerText = "تم التحويل تلقائياً إلى Gemini 3.5 Flash-Lite...",
+                            modelTier = nextTier,
+                            statusBannerText = "تم التحويل تلقائياً إلى ${nextTier.badgeLabel}...",
                         )
                     }
                     continue
@@ -914,12 +958,26 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         return model.startChat(history = history)
     }
 
+    private fun isModelFallbackCandidate(e: Exception): Boolean {
+        val lower = e.localizedMessage?.lowercase().orEmpty()
+        if (lower.contains("403") || lower.contains("app check") || lower.contains("attestation")) {
+            return false
+        }
+        return lower.contains("404") ||
+            lower.contains("not found") ||
+            lower.contains("503") ||
+            lower.contains("unavailable") ||
+            lower.contains("overloaded") ||
+            lower.contains("internal") ||
+            lower.contains("thinking")
+    }
+
     private fun formatCloudError(e: Exception): String {
         val raw = e.localizedMessage?.trim().orEmpty()
         val lower = raw.lowercase()
         return when {
             lower.contains("403") || lower.contains("app check") || lower.contains("attestation") ->
-                "تعذر التحقق من اتصال السحابة (App Check). تأكد من تشغيل التطبيق بالاتصال السحابي السليم ثم أعد المحاولة."
+                "تعذر التحقق من اتصال السحابة (App Check). تأكد من توفر خدمات Google Play واتصال الإنترنت ثم أعد المحاولة."
             lower.contains("429") || lower.contains("quota") || lower.contains("resource_exhausted") ->
                 "تم تجاوز حد الطلبات السحابي مؤقتاً. انتظر لحظات ثم أعد المحاولة."
             lower.contains("unable to resolve host") || lower.contains("network") || lower.contains("timeout") ->

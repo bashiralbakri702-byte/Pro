@@ -387,5 +387,53 @@ class SecurityAndAiAuditUnitTest {
         assertEquals(200, cycExec.statusCode)
         assertEquals("1", cycExec.body.trim())
     }
+
+    @Test
+    fun `resolveAppCheckProviderMode picks reCAPTCHA on real devices running debug APK without injected token`() {
+        // 1. Streaming emulator / CI launch with FIREBASE_APPCHECK_DEBUG_TOKEN extra -> Debug provider
+        assertEquals(
+            com.example.ai.AppCheckProviderMode.DEBUG_PROVIDER,
+            com.example.ai.resolveAppCheckProviderMode(
+                isDebugBuild = true,
+                intentDebugToken = "test-debug-token-uuid",
+                hasPreviouslyInjectedDebugToken = false,
+                recaptchaSiteKey = "6LdSiteKey",
+            ),
+        )
+
+        // 2. Subsequent emulator launch where debug token was previously injected -> Debug provider
+        assertEquals(
+            com.example.ai.AppCheckProviderMode.DEBUG_PROVIDER,
+            com.example.ai.resolveAppCheckProviderMode(
+                isDebugBuild = true,
+                intentDebugToken = null,
+                hasPreviouslyInjectedDebugToken = true,
+                recaptchaSiteKey = "6LdSiteKey",
+            ),
+        )
+
+        // 3. Physical Android phone running app-debug.apk directly from launcher -> reCAPTCHA provider
+        assertEquals(
+            com.example.ai.AppCheckProviderMode.RECAPTCHA_PROVIDER,
+            com.example.ai.resolveAppCheckProviderMode(
+                isDebugBuild = true,
+                intentDebugToken = null,
+                hasPreviouslyInjectedDebugToken = false,
+                recaptchaSiteKey = "6LdSiteKey",
+            ),
+        )
+
+        // 4. Release build -> always reCAPTCHA provider
+        assertEquals(
+            com.example.ai.AppCheckProviderMode.RECAPTCHA_PROVIDER,
+            com.example.ai.resolveAppCheckProviderMode(
+                isDebugBuild = false,
+                intentDebugToken = "ignored-in-release",
+                hasPreviouslyInjectedDebugToken = true,
+                recaptchaSiteKey = "6LdSiteKey",
+            ),
+        )
+    }
 }
+
 
