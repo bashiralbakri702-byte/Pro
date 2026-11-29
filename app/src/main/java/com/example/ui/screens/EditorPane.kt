@@ -5,6 +5,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,11 +30,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +50,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -72,6 +82,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -83,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.AiQuickFixUiState
 import com.example.data.local.ProjectFileNode
 import com.example.ui.editor.AdvancedSearchEngine
 import com.example.ui.editor.CodeEditorUtils
@@ -93,6 +106,7 @@ import com.example.ui.editor.CodeLanguage
 import com.example.ui.editor.CodeSnippetItem
 import com.example.ui.editor.CompletionItem
 import com.example.ui.editor.CompletionKind
+import com.example.ui.editor.CustomLanguagePackStore
 import com.example.ui.editor.DiagnosticSeverity
 import com.example.ui.editor.EditorExtensionId
 import com.example.ui.editor.EditorThemePalette
@@ -103,6 +117,7 @@ import com.example.ui.editor.LiveLinterQuickFixer
 import com.example.ui.editor.ScopeBreadcrumbAnalyzer
 import com.example.ui.editor.ScopeKind
 import com.example.ui.editor.ScopeSymbol
+import com.example.ui.editor.SmartEditingEngine
 import com.example.ui.editor.VsCodeSnippetLibrary
 import com.example.ui.theme.IdeTextPrimary
 import com.example.ui.theme.IdeTextSecondary
@@ -140,8 +155,17 @@ fun EditorPane(
 ) {
     val config = state.editorConfig
     val theme = remember(config.themeId) { EditorThemeRegistry.paletteFor(config.themeId) }
+    val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(context) {
+        CustomLanguagePackStore.ensureInitialized(context)
+    }
+
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val isZen = state.isZenMode
 
     var activeSidePanel by remember(showPersistentTree) {
         mutableStateOf(if (showPersistentTree) VsCodeActivityPanel.EXPLORER else null)
@@ -155,6 +179,13 @@ fun EditorPane(
     var showGoToLineDialog by remember { mutableStateOf(false) }
     var showScopeJumpMenu by remember { mutableStateOf(false) }
     var localJumpLine by remember { mutableStateOf<Int?>(null) }
+
+    // Floating Assistant Orb & Pro Editor modals state
+    var orbExpanded by remember { mutableStateOf(false) }
+    var showSmartRenameDialog by remember { mutableStateOf(false) }
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var showLocalHistorySheet by remember { mutableStateOf(false) }
+    var showQuickReplSheet by remember { mutableStateOf(false) }
 
     // File operations dialog state
     var newItemDialog by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -251,6 +282,11 @@ fun EditorPane(
         CodeFoldingEngine.detectFoldableRegions(tfv.text, language)
     }
 
+    // Active variable / symbol occurrence highlighting across the whole file
+    val activeSymbolOccurrences = remember(tfv.text, tfv.selection.start, language) {
+        SmartEditingEngine.findOccurrencesAtCursor(tfv.text, tfv.selection.start, language)
+    }
+
     // Advanced Search result (case-sensitive + safe regex)
     val searchResult = remember(tfv.text, searchQuery, showSearchBar, searchCaseSensitive, searchUseRegex) {
         if (showSearchBar && searchQuery.isNotEmpty()) {
@@ -272,9 +308,9 @@ fun EditorPane(
     }
 
     fun insertSnippetAtCursor(snippet: CodeSnippetItem) {
-        val cursor = tfv.selection.start.coerceIn(0, tfv.text.length)
-        val end = tfv.selection.end.coerceIn(0, tfv.text.length)
-        val lineStart = tfv.text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val cursor = tfv.selection.min.coerceIn(0, tfv.text.length)
+        val end = tfv.selection.max.coerceIn(cursor, tfv.text.length)
+        val lineStart = if (cursor <= 0) 0 else tfv.text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
         val baseIndent = tfv.text.substring(lineStart, cursor).takeWhile { it == ' ' || it == '\t' }
         val expanded = VsCodeSnippetLibrary.resolveExpansion(snippet.body, baseIndent)
         val updated = tfv.text.substring(0, cursor) + expanded.text + tfv.text.substring(end)
@@ -283,12 +319,12 @@ fun EditorPane(
     }
 
     fun tryExpandEmmetOrInsertTab() {
-        val cursor = tfv.selection.start.coerceIn(0, tfv.text.length)
-        val end = tfv.selection.end.coerceIn(0, tfv.text.length)
+        val cursor = tfv.selection.min.coerceIn(0, tfv.text.length)
+        val end = tfv.selection.max.coerceIn(cursor, tfv.text.length)
         if (cursor == end) {
             val token = CodeIntelligenceEngine.extractTokenBeforeCursor(tfv.text, cursor)
             if (token.isNotEmpty()) {
-                val lineStart = tfv.text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+                val lineStart = if (cursor <= 0) 0 else tfv.text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
                 val baseIndent = tfv.text.substring(lineStart, cursor).takeWhile { it == ' ' || it == '\t' }
                 val expanded = EmmetExpander.expand(token, language, baseIndent)
                 if (expanded != null) {
@@ -303,7 +339,7 @@ fun EditorPane(
         }
         val indent = " ".repeat(config.tabSize)
         val updated = tfv.text.substring(0, cursor) + indent + tfv.text.substring(end)
-        tfv = TextFieldValue(updated, TextRange(cursor + indent.length))
+        tfv = TextFieldValue(updated, TextRange((cursor + indent.length).coerceIn(0, updated.length)))
         viewModel.onEditorTextChange(updated)
     }
 
@@ -315,43 +351,46 @@ fun EditorPane(
         }
     }
 
-    // Single clean IME inset so the Sticky Symbol Bar sits 0px above the keyboard with zero gap
+    // Single clean IME inset so the Floating Shortcut Orb & IntelliSense sit 0px above the keyboard
     Row(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.ime)
             .background(theme.editorBg),
     ) {
-        VsCodeActivityBar(
-            activePanel = activeSidePanel,
-            theme = theme,
-            problemsCount = diagSummary.first + diagSummary.second,
-            onSelectPanel = { panel ->
-                val next = if (activeSidePanel == panel) null else panel
-                openSidePanel(next)
-            },
-            onOpenCommandPalette = {
-                focusManager.clearFocus(force = true)
-                keyboardController?.hide()
-                showCommandPalette = true
-            },
-        )
+        if (!isZen) {
+            VsCodeActivityBar(
+                activePanel = activeSidePanel,
+                theme = theme,
+                problemsCount = diagSummary.first + diagSummary.second,
+                onSelectPanel = { panel ->
+                    val next = if (activeSidePanel == panel) null else panel
+                    openSidePanel(next)
+                },
+                onOpenCommandPalette = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    showCommandPalette = true
+                },
+            )
 
-        Spacer(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(theme.border),
-        )
+            Spacer(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(theme.border),
+            )
+        }
 
-        if (showPersistentTree && activeSidePanel != null) {
+        val persistentPanel = activeSidePanel
+        if (!isZen && showPersistentTree && persistentPanel != null) {
             Box(
                 modifier = Modifier
                     .width(270.dp)
                     .fillMaxHeight(),
             ) {
                 EditorSidePanelContent(
-                    panel = activeSidePanel!!,
+                    panel = persistentPanel,
                     state = state,
                     theme = theme,
                     viewModel = viewModel,
@@ -391,32 +430,35 @@ fun EditorPane(
                     .fillMaxSize()
                     .background(theme.editorBg),
             ) {
-                // 1. Dark Liquid Glass Multi-File Top Tabs System (with File Switcher & Tab Actions)
-                VsCodeMultiFileTabBar(
-                    openTabs = state.openTabs,
-                    projectFiles = state.fileTree.filterNot { it.isDirectory },
-                    activeFilePath = state.activeFilePath,
-                    tabBuffers = state.tabBuffers,
-                    activeIsDirty = state.isDirty,
-                    theme = theme,
-                    onSelectTab = { viewModel.openFileInEditor(it) },
-                    onCloseTab = { viewModel.closeTab(it) },
-                    onCloseOtherTabs = { active -> viewModel.closeOtherTabs(active) },
-                    onCloseAllTabs = { viewModel.closeAllTabs() },
-                    onSaveAll = { viewModel.saveAllOpenFiles() },
-                    onNewFile = { newItemDialog = false to "" },
-                )
-                HorizontalDivider(color = theme.border)
+                if (!isZen) {
+                    // 1. Ultra-Slim Multi-File Top Tabs Bar (34dp)
+                    VsCodeMultiFileTabBar(
+                        openTabs = state.openTabs,
+                        projectFiles = state.fileTree.filterNot { it.isDirectory },
+                        activeFilePath = state.activeFilePath,
+                        tabBuffers = state.tabBuffers,
+                        activeIsDirty = state.isDirty,
+                        theme = theme,
+                        onSelectTab = { viewModel.openFileInEditor(it) },
+                        onCloseTab = { viewModel.closeTab(it) },
+                        onCloseOtherTabs = { active -> viewModel.closeOtherTabs(active) },
+                        onCloseAllTabs = { viewModel.closeAllTabs() },
+                        onSaveAll = { viewModel.saveAllOpenFiles() },
+                        onNewFile = { newItemDialog = false to "" },
+                    )
+                    HorizontalDivider(color = theme.border)
 
-                // 2. Sticky Scope Breadcrumbs + Compact Action Toolbar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(theme.sidebarBg.copy(alpha = 0.72f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+                    // 2. Slim Scope Breadcrumbs + Compact Action Toolbar (hidden when IME is open to maximize coding lines)
+                    AnimatedVisibility(visible = !isImeVisible || showSearchBar) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(theme.sidebarBg.copy(alpha = 0.72f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
                     Box(modifier = Modifier.weight(1f)) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             val fileName = remember(state.activeFilePath) {
@@ -619,8 +661,11 @@ fun EditorPane(
                             Icon(Icons.Default.Terminal, contentDescription = "لوحة الأوامر", tint = theme.textSecondary, modifier = Modifier.size(17.dp))
                         }
                     }
+                            }
+                            HorizontalDivider(color = theme.border)
+                        }
+                    }
                 }
-                HorizontalDivider(color = theme.border)
 
                 // 3. Advanced Collapsible Find & Replace Bar (Case-Sensitive Aa, Regex .*, Go-To-Line :Ln)
                 AnimatedVisibility(visible = showSearchBar && state.activeFilePath != null) {
@@ -815,50 +860,180 @@ fun EditorPane(
                         }
                     }
                 } else {
-                    CodeEditorView(
-                        value = tfv,
-                        onValueChange = { next ->
-                            tfv = next
-                            viewModel.onEditorTextChange(next.text)
-                        },
-                        language = language,
-                        config = config,
-                        errorLines = mergedErrorLines,
-                        warningLines = warningLines,
-                        diagnosticsCount = diagSummary,
-                        targetScrollLine = state.targetScrollLine ?: localJumpLine,
-                        onScrolledToLine = {
-                            viewModel.clearTargetScrollLine()
-                            localJumpLine = null
-                        },
-                        searchQuery = if (showSearchBar && !searchUseRegex) searchQuery else "",
-                        activeMatchRange = currentMatchRange,
-                        foldedStartLines = foldedStartLines,
-                        onToggleFoldLine = { line ->
-                            foldedStartLines = if (line in foldedStartLines) {
-                                foldedStartLines - line
-                            } else {
-                                foldedStartLines + line
-                            }
-                        },
-                        onFontSizeChange = { newSize ->
-                            viewModel.updateEditorConfig { it.copy(fontSizeSp = newSize) }
-                        },
-                        onStatusBarGoToLineClick = { showGoToLineDialog = true },
-                        onStatusBarToggleWrap = { viewModel.updateEditorConfig { it.copy(wordWrap = !it.wordWrap) } },
-                        onStatusBarThemeClick = { openSidePanel(VsCodeActivityPanel.THEMES) },
-                        onStatusBarProblemsClick = {
-                            dismissedLinterSignature = null
-                            openSidePanel(VsCodeActivityPanel.PROBLEMS)
-                        },
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                    )
+                    ) {
+                        CodeEditorView(
+                            value = tfv,
+                            onValueChange = { next ->
+                                tfv = next
+                                viewModel.onEditorTextChange(next.text)
+                            },
+                            language = language,
+                            config = config,
+                            errorLines = mergedErrorLines,
+                            warningLines = warningLines,
+                            bookmarkedLines = state.bookmarkedLines,
+                            onToggleBookmark = { line -> viewModel.toggleBookmarkLine(line) },
+                            occurrenceRanges = activeSymbolOccurrences?.ranges.orEmpty(),
+                            compactStatusBarHidden = isImeVisible || isZen,
+                            diagnosticsCount = diagSummary,
+                            targetScrollLine = state.targetScrollLine ?: localJumpLine,
+                            onScrolledToLine = {
+                                viewModel.clearTargetScrollLine()
+                                localJumpLine = null
+                            },
+                            searchQuery = if (showSearchBar && !searchUseRegex) searchQuery else "",
+                            activeMatchRange = currentMatchRange,
+                            foldedStartLines = foldedStartLines,
+                            onToggleFoldLine = { line ->
+                                foldedStartLines = if (line in foldedStartLines) {
+                                    foldedStartLines - line
+                                } else {
+                                    foldedStartLines + line
+                                }
+                            },
+                            onFontSizeChange = { newSize ->
+                                viewModel.updateEditorConfig { it.copy(fontSizeSp = newSize) }
+                            },
+                            onStatusBarGoToLineClick = { showGoToLineDialog = true },
+                            onStatusBarToggleWrap = { viewModel.updateEditorConfig { it.copy(wordWrap = !it.wordWrap) } },
+                            onStatusBarThemeClick = { openSidePanel(VsCodeActivityPanel.THEMES) },
+                            onStatusBarProblemsClick = {
+                                dismissedLinterSignature = null
+                                openSidePanel(VsCodeActivityPanel.PROBLEMS)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
 
-                    // 4b. Real-Time Live Linter Bottom Alert Strip
+                        // Floating Assistant Orb (`الكرة العائمة المساعدة`) right above keyboard / bottom edge
+                        FloatingShortcutOrbOverlay(
+                            expanded = orbExpanded,
+                            onToggleExpanded = { orbExpanded = !orbExpanded },
+                            orbOnLeft = config.shortcutOrbOnLeft,
+                            onToggleOrbSide = {
+                                viewModel.updateEditorConfig { it.copy(shortcutOrbOnLeft = !it.shortcutOrbOnLeft) }
+                            },
+                            theme = theme,
+                            isZenMode = isZen,
+                            onToggleZenMode = { viewModel.toggleZenMode() },
+                            activeSymbol = activeSymbolOccurrences?.symbol,
+                            occurrenceCount = activeSymbolOccurrences?.ranges?.size ?: 0,
+                            isCurrentLineBookmarked = cursorLine in state.bookmarkedLines,
+                            bookmarkCount = state.bookmarkedLines.size,
+                            onMoveCursorLeft = {
+                                tfv = LineEditOperations.moveCursorBy(tfv, -1)
+                            },
+                            onMoveCursorRight = {
+                                tfv = LineEditOperations.moveCursorBy(tfv, 1)
+                            },
+                            onExpandEmmetOrTab = { tryExpandEmmetOrInsertTab() },
+                            onInsertSymbol = { sym ->
+                                val start = tfv.selection.min.coerceIn(0, tfv.text.length)
+                                val end = tfv.selection.max.coerceIn(start, tfv.text.length)
+                                val newText = tfv.text.substring(0, start) + sym + tfv.text.substring(end)
+                                val nextCursor = (start + sym.length).coerceIn(0, newText.length)
+                                tfv = TextFieldValue(newText, TextRange(nextCursor))
+                                viewModel.onEditorTextChange(newText)
+                            },
+                            onWrapOrInsertPair = { open, close ->
+                                val updated = SmartEditingEngine.wrapOrInsertPair(tfv, open, close)
+                                tfv = updated
+                                viewModel.onEditorTextChange(updated.text)
+                            },
+                            onToggleComment = {
+                                val updated = LineEditOperations.toggleLineComment(tfv, language)
+                                tfv = updated
+                                viewModel.onEditorTextChange(updated.text)
+                            },
+                            onDuplicateLine = {
+                                val updated = LineEditOperations.duplicateCurrentLine(tfv)
+                                tfv = updated
+                                viewModel.onEditorTextChange(updated.text)
+                            },
+                            onMoveLineUp = {
+                                val updated = LineEditOperations.moveCurrentLine(tfv, moveUp = true)
+                                tfv = updated
+                                viewModel.onEditorTextChange(updated.text)
+                            },
+                            onMoveLineDown = {
+                                val updated = LineEditOperations.moveCurrentLine(tfv, moveUp = false)
+                                tfv = updated
+                                viewModel.onEditorTextChange(updated.text)
+                            },
+                            onDeleteLine = {
+                                val updated = LineEditOperations.deleteCurrentLine(tfv)
+                                tfv = updated
+                                viewModel.onEditorTextChange(updated.text)
+                            },
+                            onOpenSmartRename = {
+                                if (activeSymbolOccurrences != null) {
+                                    showSmartRenameDialog = true
+                                }
+                            },
+                            onToggleBookmarkCurrentLine = {
+                                viewModel.toggleBookmarkLine(cursorLine)
+                            },
+                            onJumpNextBookmark = {
+                                val sorted = state.bookmarkedLines.sorted()
+                                if (sorted.isNotEmpty()) {
+                                    val nextLine = sorted.firstOrNull { it > cursorLine } ?: sorted.first()
+                                    foldedStartLines = emptySet()
+                                    localJumpLine = nextLine
+                                }
+                            },
+                            onOpenBookmarksList = { showBookmarksDialog = true },
+                            onOpenLocalHistory = {
+                                viewModel.loadActiveFileHistory()
+                                showLocalHistorySheet = true
+                            },
+                            onOpenQuickRepl = { showQuickReplSheet = true },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = if (!isImeVisible && !isZen && !showPersistentTree) 82.dp else 0.dp),
+                        )
+
+                        // Floating Zen Mode exit pill at TopEnd
+                        if (isZen) {
+                            Surface(
+                                onClick = { viewModel.setZenMode(false) },
+                                color = LiquidGlassFillHeavy.copy(alpha = 0.88f),
+                                shape = RoundedCornerShape(100.dp),
+                                border = BorderStroke(1.dp, LiquidRimCyan.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .statusBarsPadding()
+                                    .padding(10.dp)
+                                    .testTag("zen_exit_pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.FullscreenExit,
+                                        contentDescription = "خروج من وضع التركيز",
+                                        tint = LiquidRimCyan,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "خروج",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IdeTextPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4b. Real-Time Live Linter Bottom Alert Strip (with One-Tap AI Code Error Fix)
                     AnimatedVisibility(
-                        visible = config.showLiveLinterBar &&
+                        visible = !isZen &&
+                            config.showLiveLinterBar &&
                             liveLinterAlerts.isNotEmpty() &&
                             dismissedLinterSignature != liveLinterSignature,
                     ) {
@@ -875,73 +1050,39 @@ fun EditorPane(
                                 tfv = updated
                                 viewModel.onEditorTextChange(updated.text)
                             },
+                            onRequestAiFix = { viewModel.requestAiQuickFix() },
                             onDismiss = { dismissedLinterSignature = liveLinterSignature },
                         )
                     }
 
-                    // 5. Live IntelliSense & Emmet Autocomplete Strip
+                    // 5. Ultra-Slim Single-Row IntelliSense & Emmet Autocomplete Pills (~30dp)
                     AnimatedVisibility(visible = completions.isNotEmpty()) {
-                        IntelliSenseStrip(
-                            completions = completions,
+                        SlimIntelliSenseStrip(
+                            items = completions,
                             theme = theme,
-                            onPickCompletion = { item ->
+                            onPick = { item ->
                                 val updated = CodeIntelligenceEngine.applyCompletion(tfv, item)
                                 tfv = updated
                                 viewModel.onEditorTextChange(updated.text)
                             },
                         )
                     }
-
-                    // 6. Sticky Keyboard Code Symbol Bar + Cursor Arrows + Instant Line Operations
-                    StickyKeyboardSymbolBar(
-                        language = language,
-                        theme = theme,
-                        onMoveCursorLeft = {
-                            tfv = LineEditOperations.moveCursorBy(tfv, -1)
-                        },
-                        onMoveCursorRight = {
-                            tfv = LineEditOperations.moveCursorBy(tfv, 1)
-                        },
-                        onTabOrEmmet = { tryExpandEmmetOrInsertTab() },
-                        onInsertSymbol = { spec ->
-                            val start = tfv.selection.start.coerceIn(0, tfv.text.length)
-                            val end = tfv.selection.end.coerceIn(0, tfv.text.length)
-                            val newText = tfv.text.substring(0, start) + spec.insert + tfv.text.substring(end)
-                            val cursor = (start + spec.insert.length - spec.cursorBack).coerceIn(0, newText.length)
-                            tfv = TextFieldValue(newText, TextRange(cursor))
-                            viewModel.onEditorTextChange(newText)
-                        },
-                        onToggleComment = {
-                            val updated = LineEditOperations.toggleLineComment(tfv, language)
-                            tfv = updated
-                            viewModel.onEditorTextChange(updated.text)
-                        },
-                        onDuplicateLine = {
-                            val updated = LineEditOperations.duplicateCurrentLine(tfv)
-                            tfv = updated
-                            viewModel.onEditorTextChange(updated.text)
-                        },
-                        onMoveLineUp = {
-                            val updated = LineEditOperations.moveCurrentLine(tfv, moveUp = true)
-                            tfv = updated
-                            viewModel.onEditorTextChange(updated.text)
-                        },
-                        onMoveLineDown = {
-                            val updated = LineEditOperations.moveCurrentLine(tfv, moveUp = false)
-                            tfv = updated
-                            viewModel.onEditorTextChange(updated.text)
-                        },
-                        onDeleteLine = {
-                            val updated = LineEditOperations.deleteCurrentLine(tfv)
-                            tfv = updated
-                            viewModel.onEditorTextChange(updated.text)
-                        },
-                    )
                 }
             }
 
-            // Compact-screen Native In-Window Slide-In Side Drawer
-            if (!showPersistentTree && activeSidePanel != null) {
+            // Compact-screen Native In-Window Fluid Slide-In Side Drawer
+            var cachedDrawerPanel by remember { mutableStateOf<VsCodeActivityPanel?>(null) }
+            if (activeSidePanel != null) {
+                cachedDrawerPanel = activeSidePanel
+            }
+            val isDrawerOpen = !showPersistentTree && activeSidePanel != null
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isDrawerOpen,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -952,51 +1093,74 @@ fun EditorPane(
                             onClick = { activeSidePanel = null },
                         ),
                 )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxWidth(0.88f)
-                        .widthIn(max = 330.dp)
-                        .fillMaxHeight()
-                        .background(theme.sidebarBg)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
-                ) {
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        EditorSidePanelContent(
-                            panel = activeSidePanel!!,
-                            state = state,
-                            theme = theme,
-                            viewModel = viewModel,
-                            onJumpToLine = { line ->
-                                foldedStartLines = emptySet()
-                                localJumpLine = line
-                            },
-                            onInsertSnippet = { snip -> insertSnippetAtCursor(snip) },
-                            onCreateFileIn = { dir -> newItemDialog = false to dir },
-                            onCreateFolderIn = { dir -> newItemDialog = true to dir },
-                            onImportDocsTo = { dir ->
-                                importTargetDir = dir
-                                docImporter.launch(arrayOf("*/*"))
-                            },
-                            onImportImagesTo = { dir ->
-                                importTargetDir = dir
-                                imageImporter.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            onRenameItem = { renameTarget = it },
-                            onAfterMobileSelection = { activeSidePanel = null },
-                            onClose = { activeSidePanel = null },
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isDrawerOpen,
+                enter = slideInHorizontally(
+                    animationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    initialOffsetX = { -it },
+                ) + fadeIn(tween(180)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(200),
+                    targetOffsetX = { -it },
+                ) + fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth(0.88f)
+                    .widthIn(max = 330.dp)
+                    .fillMaxHeight()
+                    .testTag("editor_side_drawer"),
+            ) {
+                val drawerPanel = activeSidePanel ?: cachedDrawerPanel
+                if (drawerPanel != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
+                            .background(theme.sidebarBg)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    ) {
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            EditorSidePanelContent(
+                                panel = drawerPanel,
+                                state = state,
+                                theme = theme,
+                                viewModel = viewModel,
+                                onJumpToLine = { line ->
+                                    foldedStartLines = emptySet()
+                                    localJumpLine = line
+                                },
+                                onInsertSnippet = { snip -> insertSnippetAtCursor(snip) },
+                                onCreateFileIn = { dir -> newItemDialog = false to dir },
+                                onCreateFolderIn = { dir -> newItemDialog = true to dir },
+                                onImportDocsTo = { dir ->
+                                    importTargetDir = dir
+                                    docImporter.launch(arrayOf("*/*"))
+                                },
+                                onImportImagesTo = { dir ->
+                                    importTargetDir = dir
+                                    imageImporter.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                onRenameItem = { renameTarget = it },
+                                onAfterMobileSelection = { activeSidePanel = null },
+                                onClose = { activeSidePanel = null },
+                            )
+                        }
+                        Spacer(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(theme.border),
                         )
                     }
-                    Spacer(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .fillMaxHeight()
-                            .background(theme.border),
-                    )
                 }
             }
         }
@@ -1039,6 +1203,105 @@ fun EditorPane(
                 tfv = updated
                 viewModel.onEditorTextChange(updated.text)
             },
+            onToggleZenMode = { viewModel.toggleZenMode() },
+            onOpenSmartRename = {
+                if (activeSymbolOccurrences != null) showSmartRenameDialog = true
+            },
+            onOpenBookmarks = { showBookmarksDialog = true },
+            onOpenLocalHistory = {
+                viewModel.loadActiveFileHistory()
+                showLocalHistorySheet = true
+            },
+            onOpenQuickRepl = { showQuickReplSheet = true },
+            onRequestAiFix = { viewModel.requestAiQuickFix() },
+        )
+    }
+
+    // Smart Whole-File Variable / Symbol Rename Dialog
+    if (showSmartRenameDialog && activeSymbolOccurrences != null) {
+        SmartRenameDialog(
+            oldSymbol = activeSymbolOccurrences.symbol,
+            occurrenceCount = activeSymbolOccurrences.ranges.size,
+            onDismiss = { showSmartRenameDialog = false },
+            onConfirmRename = { newName ->
+                val result = SmartEditingEngine.renameAllOccurrences(
+                    text = tfv.text,
+                    oldSymbol = activeSymbolOccurrences.symbol,
+                    rawNewSymbol = newName,
+                    currentCursor = tfv.selection.start,
+                )
+                if (result != null) {
+                    tfv = TextFieldValue(result.updatedText, TextRange(result.newCursorOffset))
+                    viewModel.onEditorTextChange(result.updatedText)
+                }
+                showSmartRenameDialog = false
+            },
+        )
+    }
+
+    // Line Bookmarks List Dialog
+    if (showBookmarksDialog && state.activeFilePath != null) {
+        BookmarksListDialog(
+            filePath = state.activeFilePath,
+            sourceText = tfv.text,
+            bookmarkedLines = state.bookmarkedLines,
+            onJumpToLine = { line ->
+                foldedStartLines = emptySet()
+                localJumpLine = line
+                showBookmarksDialog = false
+            },
+            onRemoveBookmark = { line -> viewModel.toggleBookmarkLine(line) },
+            onDismiss = { showBookmarksDialog = false },
+        )
+    }
+
+    // Local File History & Visual Line Diff Bottom Sheet
+    if (showLocalHistorySheet && state.activeFilePath != null) {
+        LocalHistoryDiffSheet(
+            filePath = state.activeFilePath,
+            currentContent = tfv.text,
+            snapshots = state.historySnapshots,
+            onDismiss = { showLocalHistorySheet = false },
+            onRestoreSnapshot = { snap ->
+                viewModel.restoreHistorySnapshot(snap)
+                showLocalHistorySheet = false
+            },
+        )
+    }
+
+    // Quick PHP REPL Sandbox Sheet
+    if (showQuickReplSheet) {
+        val selectedCode = remember(showQuickReplSheet) {
+            val s = tfv.selection.min.coerceIn(0, tfv.text.length)
+            val e = tfv.selection.max.coerceIn(s, tfv.text.length)
+            if (e > s) tfv.text.substring(s, e) else ""
+        }
+        QuickPhpReplSheet(
+            initialCode = selectedCode,
+            result = state.quickReplResult,
+            onRunCode = { code -> viewModel.runQuickPhpRepl(code) },
+            onInsertIntoEditor = { snippet ->
+                val cursor = tfv.selection.min.coerceIn(0, tfv.text.length)
+                val end = tfv.selection.max.coerceIn(cursor, tfv.text.length)
+                val updated = tfv.text.substring(0, cursor) + snippet + tfv.text.substring(end)
+                tfv = TextFieldValue(updated, TextRange((cursor + snippet.length).coerceIn(0, updated.length)))
+                viewModel.onEditorTextChange(updated)
+                showQuickReplSheet = false
+            },
+            onDismiss = { showQuickReplSheet = false },
+        )
+    }
+
+    // One-Tap AI Code Error Fix Preview Dialog
+    if (state.aiQuickFixState !is AiQuickFixUiState.Idle) {
+        AiQuickFixPreviewDialog(
+            state = state.aiQuickFixState,
+            onApplyFix = { fixedCode ->
+                foldedStartLines = emptySet()
+                viewModel.applyAiQuickFix(fixedCode)
+            },
+            onRetry = { viewModel.requestAiQuickFix() },
+            onDismiss = { viewModel.dismissAiQuickFix() },
         )
     }
 
@@ -1301,9 +1564,9 @@ private fun VsCodeMultiFileTabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(34.dp)
                 .background(theme.tabBarBg)
-                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
                 .testTag("vscode_tab_bar"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1589,7 +1852,7 @@ private fun IntelliSenseStrip(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(completions, key = { "${it.kind}_${it.label}" }) { item ->
+            itemsIndexed(completions, key = { index, item -> "${index}_${item.kind}_${item.label}" }) { _, item ->
                 val badgeColor = when (item.kind) {
                     CompletionKind.EMMET -> Color(0xFF34D399)
                     CompletionKind.SNIPPET -> theme.accent

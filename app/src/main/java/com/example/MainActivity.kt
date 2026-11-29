@@ -4,6 +4,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -23,7 +31,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.ai.AiProjectBuilderViewModel
+import com.example.ai.ProAiCodeContext
 import com.example.ai.configureAppCheck
+import com.example.data.local.LogLevel
 import com.example.ui.screens.AiProjectBuilderScreen
 import com.example.ui.screens.ProjectsHubScreen
 import com.example.ui.screens.RemoteServersScreen
@@ -57,19 +67,42 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
-            PhpStudioTheme {
+            val viewModel: PhpStudioViewModel = viewModel()
+            val aiViewModel: AiProjectBuilderViewModel = viewModel()
+            val workspaceState by viewModel.workspace.collectAsStateWithLifecycle()
+
+            PhpStudioTheme(uiThemeMode = workspaceState.editorConfig.appUiThemeMode) {
                 val navController = rememberNavController()
-                val viewModel: PhpStudioViewModel = viewModel()
-                val aiViewModel: AiProjectBuilderViewModel = viewModel()
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 val projects by viewModel.projects.collectAsStateWithLifecycle()
                 val remoteProfiles by viewModel.remoteProfiles.collectAsStateWithLifecycle()
                 val serverState by viewModel.serverState.collectAsStateWithLifecycle()
-                val workspaceState by viewModel.workspace.collectAsStateWithLifecycle()
                 val logs by viewModel.workspaceLogs.collectAsStateWithLifecycle()
                 val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
                 val probeResult by viewModel.remoteProbeResult.collectAsStateWithLifecycle()
+
+                val activeProAiCodeContext = remember(
+                    workspaceState.project?.id,
+                    workspaceState.project?.name,
+                    workspaceState.activeFilePath,
+                    workspaceState.editorText,
+                    workspaceState.diagnostics,
+                    logs,
+                ) {
+                    val proj = workspaceState.project
+                    if (proj == null) {
+                        null
+                    } else {
+                        ProAiCodeContext(
+                            projectName = proj.name,
+                            activeFilePath = workspaceState.activeFilePath,
+                            activeFileContent = workspaceState.editorText,
+                            diagnostics = workspaceState.diagnostics,
+                            runtimeErrorLogs = logs.filter { it.level == LogLevel.PHP_ERROR.name }.take(12),
+                        )
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     viewModel.toastEvents.collect { msg ->
@@ -81,11 +114,48 @@ class MainActivity : ComponentActivity() {
                     NavHost(
                         navController = navController,
                         startDestination = ProjectsHubRoute,
+                        enterTransition = {
+                            slideInHorizontally(
+                                initialOffsetX = { fullWidth -> (fullWidth * 0.14f).toInt() },
+                                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                            ) + fadeIn(animationSpec = tween(240)) + scaleIn(
+                                initialScale = 0.97f,
+                                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                            )
+                        },
+                        exitTransition = {
+                            slideOutHorizontally(
+                                targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            ) + fadeOut(animationSpec = tween(200)) + scaleOut(
+                                targetScale = 0.98f,
+                                animationSpec = tween(240),
+                            )
+                        },
+                        popEnterTransition = {
+                            slideInHorizontally(
+                                initialOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt() },
+                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            ) + fadeIn(animationSpec = tween(220)) + scaleIn(
+                                initialScale = 0.98f,
+                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            )
+                        },
+                        popExitTransition = {
+                            slideOutHorizontally(
+                                targetOffsetX = { fullWidth -> (fullWidth * 0.14f).toInt() },
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            ) + fadeOut(animationSpec = tween(200))
+                        },
                     ) {
                         composable<ProjectsHubRoute> {
                             ProjectsHubScreen(
                                 viewModel = viewModel,
+                                aiViewModel = aiViewModel,
+                                codeContext = activeProAiCodeContext,
                                 projects = projects,
+                                remoteProfiles = remoteProfiles,
+                                editorConfig = workspaceState.editorConfig,
                                 serverState = serverState,
                                 isImporting = isImporting,
                                 onOpenWorkspace = { id, tab ->
@@ -130,6 +200,7 @@ class MainActivity : ComponentActivity() {
                         composable<AiBuilderRoute> {
                             AiProjectBuilderScreen(
                                 aiViewModel = aiViewModel,
+                                codeContext = activeProAiCodeContext,
                                 onBack = { navController.popBackStack() },
                                 onInstallGeneratedProject = { generated, targetTab ->
                                     viewModel.createAiGeneratedProject(
@@ -150,7 +221,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
-                            .padding(16.dp),
+                            .padding(bottom = 86.dp, start = 16.dp, end = 16.dp),
                     )
                 }
             }

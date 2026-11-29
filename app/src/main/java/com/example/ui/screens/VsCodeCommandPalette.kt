@@ -17,18 +17,23 @@ import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tab
@@ -93,11 +98,23 @@ fun VsCodeCommandPaletteDialog(
     onToggleCommentLine: () -> Unit = {},
     onDuplicateLine: () -> Unit = {},
     onDeleteLine: () -> Unit = {},
+    onToggleZenMode: () -> Unit = {},
+    onOpenSmartRename: () -> Unit = {},
+    onOpenBookmarks: () -> Unit = {},
+    onOpenLocalHistory: () -> Unit = {},
+    onOpenQuickRepl: () -> Unit = {},
+    onRequestAiFix: () -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
 
     val commands = remember(theme.id) {
         listOf(
+            PaletteAction("zen", "وضع التركيز الكامل (Zen Mode)", "إخفاء كل الأشرطة لشاشة كتابة بلا مشتتات", "PRO", Icons.Default.Fullscreen, onToggleZenMode),
+            PaletteAction("ai_fix", "إصلاح أخطاء الكود بالذكاء الاصطناعي (AI Fix)", "تحليل الملف واقتراح إصلاح فوري مع معاينة الفروقات", "AI", Icons.Default.AutoAwesome, onRequestAiFix),
+            PaletteAction("repl", "فتح مختبر PHP السريع (Quick REPL)", "تشغيل وتجربة أكواد PHP فوراً دون تعديل المشروع", "PRO", Icons.Default.PlayCircleOutline, onOpenQuickRepl),
+            PaletteAction("history", "سجل الإصدارات المحلي والمقارنة (Local History)", "استعراض اللقطات السابقة واستعادة أي نسخة", "PRO", Icons.Default.History, onOpenLocalHistory),
+            PaletteAction("rename", "إعادة تسمية المتغير في كامل الملف (Smart Rename)", "تعديل كل تكرارات المتغير تحت المؤشر دفعة واحدة", "PRO", Icons.Default.DriveFileRenameOutline, onOpenSmartRename),
+            PaletteAction("bookmarks", "إدارة العلامات المرجعية للأسطر (Bookmarks)", "عرض والتنقل السريع بين الأسطر المعلّمة بالملف", "PRO", Icons.Default.Bookmark, onOpenBookmarks),
             PaletteAction("fmt", "تنسيق الكود تلقائياً (Format Document)", "إعادة ترتيب المسافات البادئة للغة الملف", "CMD", Icons.Default.AutoFixHigh, onFormatCode),
             PaletteAction("save_all", "حفظ جميع الملفات المفتوحة (Save All)", "كتابة كل التبويبات المعدّلة إلى القرص", "CMD", Icons.Default.Save, onSaveAll),
             PaletteAction("run", "حفظ وتشغيل المشروع (Run Server)", "تشغيل الخادم المحلي وفتح المعاينة", "CMD", Icons.Default.PlayArrow, onSaveAndRun),

@@ -12,48 +12,63 @@ enum class EditorExtensionId(
     val version: String,
     val description: String,
     val languageBadge: String,
+    val itemCountLabel: String = "",
 ) {
     PHP_INTELEPHENSE(
-        title = "PHP 8.3 Intelephense & PDO",
+        title = "PHP 8.3 Full Stdlib, PDO & SPL",
         publisher = "professional.php",
-        version = "2.4.0",
-        description = "فحص صياغة PHP الحقيقي، إكمال الدوال وPDO والمتغيرات، ومخطط الكلاسات",
+        version = "3.0.0",
+        description = "مكتبة PHP 8.3 الكاملة: دوال المصفوفات والنصوص والتواريخ والملفات وPDO وSessions وRegex وJSON والأمان ومخطط الكلاسات",
         languageBadge = "PHP",
+        itemCountLabel = "+115 دالة واختصار",
     ),
     HTML_EMMET_PACK(
-        title = "HTML5 & Emmet Toolkit",
+        title = "HTML5 Complete Tags, ARIA & Emmet",
         publisher = "professional.web",
-        version = "3.1.0",
-        description = "توسيع اختصارات Emmet، فحص توازن وسوم HTML، وإغلاق الوسوم تلقائياً",
+        version = "3.4.0",
+        description = "جميع وسوم وخصائص HTML5 الدلالية والنماذج والوسائط وSEO وARIA وتوسيع اختصارات Emmet وفحص توازن الوسوم",
         languageBadge = "HTML",
+        itemCountLabel = "+75 وسم وخاصية",
     ),
     CSS_INTELLISENSE(
-        title = "CSS3 & Flexbox/Grid Pack",
+        title = "CSS3 Full Properties, Grid, Flex & Glass",
         publisher = "professional.style",
-        version = "2.0.0",
-        description = "فحص أقواس وخصائص CSS، اختصارات Flexbox/Grid، وإكمال متغيرات --var",
+        version = "2.6.0",
+        description = "جميع خصائص CSS3 والـ Flexbox وGrid والمتحركات والمرشحات الزجاجية والمتغيرات المخصصة والاستعلامات المتجاوبة",
         languageBadge = "CSS",
+        itemCountLabel = "+80 خاصية ودالة",
     ),
     JS_ES6_PACK(
-        title = "JavaScript ES6+ & DOM Pack",
+        title = "JavaScript ESNext, DOM & Web APIs",
         publisher = "professional.js",
-        version = "2.2.0",
-        description = "فحص صياغة JS، إكمال DOM وFetch API، وتحذيرات التحديث للـ ES6",
+        version = "2.8.0",
+        description = "دوال ES6+ الحديثة، Promises/Async، DOM، Fetch API، التخزين المحلي، الأحداث، ودوال المصفوفات والكائنات والـ Canvas",
         languageBadge = "JS",
+        itemCountLabel = "+70 دالة وواجهة",
     ),
     JSON_SQL_PACK(
-        title = "JSON & SQLite Validator",
+        title = "SQLite3 SQL & JSON Schema Suite",
         publisher = "professional.data",
-        version = "1.8.0",
-        description = "مدقق JSON صارم مع كشف الفواصل الزائدة وفاحص استعلامات SQLite",
-        languageBadge = "DATA",
+        version = "2.3.0",
+        description = "مدقق JSON صارم واستعلامات SQLite الكاملة: الجداول، العلاقات، الفهارس، الدوال التجميعية، التوقيت، وPRAGMA",
+        languageBadge = "SQL/JSON",
+        itemCountLabel = "+50 تعليمة ودالة",
+    ),
+    PHP_SECURITY_API_PACK(
+        title = "PHP Auth, REST API & Security Kit",
+        publisher = "professional.sec",
+        version = "1.9.0",
+        description = "حزمة جاهزة لبناء REST APIs والمصادقة وتشفير كلمات المرور وحماية CSRF/XSS ورفع الملفات والـ Routing",
+        languageBadge = "API/SEC",
+        itemCountLabel = "+25 اختصار أمان",
     ),
     BRACKET_COLORIZER(
-        title = "Bracket Pair Colorizer",
+        title = "Bracket Pair Colorizer & Scope",
         publisher = "professional.core",
-        version = "1.5.0",
+        version = "1.6.0",
         description = "تلوين مستويات الأقواس المتداخلة وإبراز القوس المطابق عند المؤشر",
         languageBadge = "CORE",
+        itemCountLabel = "تلوين ذكي",
     ),
 }
 
@@ -677,7 +692,7 @@ object BracketPairAnalyzer {
         for (pos in candidates) {
             val ch = text[pos]
             if (ch in OPEN_TO_CLOSE) {
-                val target = OPEN_TO_CLOSE[ch]!!
+                val target = OPEN_TO_CLOSE[ch] ?: continue
                 var depth = 0
                 for (i in pos until text.length) {
                     if (text[i] == ch) depth++
@@ -687,7 +702,7 @@ object BracketPairAnalyzer {
                     }
                 }
             } else if (ch in CLOSE_TO_OPEN) {
-                val target = CLOSE_TO_OPEN[ch]!!
+                val target = CLOSE_TO_OPEN[ch] ?: continue
                 var depth = 0
                 for (i in pos downTo 0) {
                     if (text[i] == ch) depth++
@@ -780,9 +795,9 @@ object LineEditOperations {
     fun toggleLineComment(value: TextFieldValue, language: CodeLanguage): TextFieldValue {
         val text = value.text
         val cursor = value.selection.start.coerceIn(0, text.length)
-        val lineStart = text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val lineStart = if (cursor <= 0) 0 else text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
         val lineEnd = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
-        val line = text.substring(lineStart, lineEnd)
+        val line = text.substring(lineStart, lineEnd.coerceAtLeast(lineStart))
         val indent = line.takeWhile { it == ' ' || it == '\t' }
         val body = line.substring(indent.length)
 
@@ -823,9 +838,9 @@ object LineEditOperations {
     fun duplicateCurrentLine(value: TextFieldValue): TextFieldValue {
         val text = value.text
         val cursor = value.selection.start.coerceIn(0, text.length)
-        val lineStart = text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val lineStart = if (cursor <= 0) 0 else text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
         val lineEnd = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
-        val line = text.substring(lineStart, lineEnd)
+        val line = text.substring(lineStart, lineEnd.coerceAtLeast(lineStart))
         val updated = text.substring(0, lineEnd) + "\n" + line + text.substring(lineEnd)
         val newCursor = (lineEnd + 1 + (cursor - lineStart)).coerceIn(0, updated.length)
         return TextFieldValue(updated, TextRange(newCursor))
@@ -854,10 +869,10 @@ object LineEditOperations {
         val text = value.text
         if (text.isEmpty()) return value
         val cursor = value.selection.start.coerceIn(0, text.length)
-        val lineStart = text.lastIndexOf('\n', (cursor - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val lineStart = if (cursor <= 0) 0 else text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
         val lineEnd = text.indexOf('\n', cursor)
         val updated = when {
-            lineEnd >= 0 -> text.removeRange(lineStart, lineEnd + 1)
+            lineEnd >= lineStart -> text.removeRange(lineStart, lineEnd + 1)
             lineStart > 0 -> text.removeRange(lineStart - 1, text.length)
             else -> ""
         }

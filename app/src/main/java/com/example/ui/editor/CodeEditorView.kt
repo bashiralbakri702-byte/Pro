@@ -69,6 +69,7 @@ import com.example.ui.theme.LiquidGlassFillDense
 import com.example.ui.theme.LiquidRimCyan
 import com.example.ui.theme.LogError
 import com.example.ui.theme.LogWarning
+import com.example.ui.theme.AppUiThemeMode
 import com.example.ui.theme.liquidGlassSlab
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,6 +91,9 @@ data class CodeEditorConfig(
     val syntaxHighlighting: Boolean = true,
     val showLiveLinterBar: Boolean = true,
     val enabledExtensions: Set<EditorExtensionId> = EditorExtensionId.entries.toSet(),
+    val shortcutOrbOnLeft: Boolean = false,
+    val allowLanServer: Boolean = false,
+    val appUiThemeMode: AppUiThemeMode = AppUiThemeMode.DARK_LIQUID_GLASS,
 )
 
 data class CursorPosition(
@@ -146,10 +150,14 @@ object CodeEditorUtils {
     ): TextFieldValue {
         if (next.text.length != previous.text.length + 1) return next
         val cursor = next.selection.start
-        if (!next.selection.collapsed || cursor <= 0 || next.text[cursor - 1] != '\n') return next
+        if (!next.selection.collapsed || cursor <= 0 || cursor > next.text.length || next.text[cursor - 1] != '\n') return next
 
-        val prevLineStart = next.text.lastIndexOf('\n', cursor - 2).let { if (it < 0) 0 else it + 1 }
-        val prevLine = next.text.substring(prevLineStart, cursor - 1)
+        val prevLineStart = if (cursor < 2) {
+            0
+        } else {
+            next.text.lastIndexOf('\n', cursor - 2).let { if (it < 0) 0 else it + 1 }
+        }
+        val prevLine = next.text.substring(prevLineStart, (cursor - 1).coerceAtLeast(prevLineStart))
         val leadingSpaces = prevLine.takeWhile { it == ' ' || it == '\t' }
         val trimmedPrev = prevLine.trimEnd()
         val extraIndent = if (trimmedPrev.endsWith("{") || trimmedPrev.endsWith(":")) {
@@ -201,6 +209,10 @@ fun CodeEditorView(
     activeMatchRange: IntRange? = null,
     foldedStartLines: Set<Int> = emptySet(),
     onToggleFoldLine: ((Int) -> Unit)? = null,
+    bookmarkedLines: Set<Int> = emptySet(),
+    onToggleBookmark: ((Int) -> Unit)? = null,
+    occurrenceRanges: List<IntRange> = emptyList(),
+    compactStatusBarHidden: Boolean = false,
     onFontSizeChange: ((Float) -> Unit)? = null,
     onStatusBarGoToLineClick: (() -> Unit)? = null,
     onStatusBarToggleWrap: (() -> Unit)? = null,
@@ -332,8 +344,10 @@ fun CodeEditorView(
             onValueChange(value.copy(selection = TextRange(offset)))
         }
         val layout = textLayoutResult
-        val scrollTargetPx = if (layout != null && visibleOffset <= displayTfv.text.length) {
-            val visualLine = layout.getLineForOffset(visibleOffset)
+        val layoutTextLen = layout?.layoutInput?.text?.length ?: 0
+        val scrollTargetPx = if (layout != null && layout.lineCount > 0 && visibleOffset <= layoutTextLen) {
+            val safeOffset = visibleOffset.coerceIn(0, layoutTextLen)
+            val visualLine = layout.getLineForOffset(safeOffset).coerceIn(0, layout.lineCount - 1)
             (layout.getLineTop(visualLine).toInt() - 80).coerceAtLeast(0)
         } else {
             val linePx = with(density) { lineHeightSp.sp.toPx() }
@@ -347,8 +361,10 @@ fun CodeEditorView(
         val range = activeMatchRange ?: return@LaunchedEffect
         if (isFoldedView) return@LaunchedEffect
         val layout = textLayoutResult ?: return@LaunchedEffect
-        val safeOffset = range.first.coerceIn(0, value.text.length)
-        val visualLine = layout.getLineForOffset(safeOffset)
+        if (layout.lineCount <= 0) return@LaunchedEffect
+        val layoutTextLen = layout.layoutInput.text.length
+        val safeOffset = range.first.coerceIn(0, layoutTextLen)
+        val visualLine = layout.getLineForOffset(safeOffset).coerceIn(0, layout.lineCount - 1)
         val y = (layout.getLineTop(visualLine).toInt() - 120).coerceAtLeast(0)
         verticalScroll.animateScrollTo(y)
     }
@@ -440,16 +456,23 @@ fun CodeEditorView(
                                         val isWarning = !isError && realLineNumber in warningLines
                                         val isFoldable = showFoldControls && realLineNumber in foldableStartSet
                                         val isFolded = realLineNumber in foldProjection.foldedStartToRegion
+                                        val isBookmarked = realLineNumber in bookmarkedLines
 
-                                        val lineHeightDp = if (layout != null && visIdx < visibleLineOffsets.size) {
-                                            val startOff = visibleLineOffsets[visIdx].coerceIn(0, displayTfv.text.length)
+                                        val layoutMatchesText = layout != null &&
+                                            layout.lineCount > 0 &&
+                                            layout.layoutInput.text.text == displayTfv.text
+                                        val lineHeightDp = if (layoutMatchesText && layout != null && visIdx < visibleLineOffsets.size) {
+                                            val maxLen = layout.layoutInput.text.length
+                                            val startOff = visibleLineOffsets[visIdx].coerceIn(0, maxLen)
                                             val endOff = if (visIdx + 1 < visibleLineOffsets.size) {
-                                                (visibleLineOffsets[visIdx + 1] - 1).coerceIn(startOff, displayTfv.text.length)
+                                                (visibleLineOffsets[visIdx + 1] - 1).coerceIn(startOff, maxLen)
                                             } else {
-                                                displayTfv.text.length
+                                                maxLen
                                             }
-                                            val topPx = layout.getLineTop(layout.getLineForOffset(startOff))
-                                            val bottomPx = layout.getLineBottom(layout.getLineForOffset(endOff))
+                                            val startLine = layout.getLineForOffset(startOff).coerceIn(0, layout.lineCount - 1)
+                                            val endLine = layout.getLineForOffset(endOff).coerceIn(0, layout.lineCount - 1)
+                                            val topPx = layout.getLineTop(startLine)
+                                            val bottomPx = layout.getLineBottom(endLine)
                                             with(density) { (bottomPx - topPx).coerceAtLeast(1f).toDp() }
                                         } else {
                                             with(density) { lineHeightSp.sp.toDp() }
@@ -463,22 +486,37 @@ fun CodeEditorView(
                                                     when {
                                                         isError -> theme.errorLineBg
                                                         isWarning -> EditorWarningLine
+                                                        isBookmarked -> Color(0x28FBBF24)
                                                         isActive -> theme.activeLineBg
                                                         else -> Color.Transparent
                                                     },
                                                 )
                                                 .then(
-                                                    if (isFoldable) {
-                                                        Modifier.clickable { onToggleFoldLine?.invoke(realLineNumber) }
-                                                    } else {
-                                                        Modifier
+                                                    when {
+                                                        onToggleBookmark != null -> Modifier.clickable {
+                                                            onToggleBookmark(realLineNumber)
+                                                        }
+                                                        isFoldable -> Modifier.clickable {
+                                                            onToggleFoldLine?.invoke(realLineNumber)
+                                                        }
+                                                        else -> Modifier
                                                     },
                                                 )
-                                                .padding(end = 6.dp, start = 4.dp),
+                                                .padding(end = 4.dp, start = 3.dp),
                                             verticalAlignment = Alignment.Top,
                                             horizontalArrangement = Arrangement.End,
                                         ) {
-                                            if (isError || isWarning) {
+                                            if (isBookmarked) {
+                                                Text(
+                                                    text = "★",
+                                                    fontSize = (config.fontSizeSp - 3f).coerceAtLeast(8.5f).sp,
+                                                    lineHeight = lineHeightSp.sp,
+                                                    color = Color(0xFFFBBF24),
+                                                    modifier = Modifier
+                                                        .padding(end = 2.dp)
+                                                        .testTag("gutter_bookmark_$realLineNumber"),
+                                                )
+                                            } else if (isError || isWarning) {
                                                 Box(
                                                     modifier = Modifier
                                                         .padding(top = 5.dp, end = 3.dp)
@@ -492,10 +530,11 @@ fun CodeEditorView(
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontSize = (config.fontSizeSp - 1f).coerceAtLeast(9.5f).sp,
                                                 lineHeight = lineHeightSp.sp,
-                                                fontWeight = if (isActive || isError || isWarning) FontWeight.Bold else FontWeight.Normal,
+                                                fontWeight = if (isActive || isError || isWarning || isBookmarked) FontWeight.Bold else FontWeight.Normal,
                                                 color = when {
                                                     isError -> LogError
                                                     isWarning -> LogWarning
+                                                    isBookmarked -> Color(0xFFFBBF24)
                                                     isActive -> theme.gutterActiveText
                                                     else -> theme.gutterText
                                                 },
@@ -514,6 +553,13 @@ fun CodeEditorView(
                                                     modifier = Modifier
                                                         .width(14.dp)
                                                         .padding(start = 3.dp)
+                                                        .then(
+                                                            if (isFoldable) {
+                                                                Modifier.clickable { onToggleFoldLine?.invoke(realLineNumber) }
+                                                            } else {
+                                                                Modifier
+                                                            },
+                                                        )
                                                         .testTag("gutter_fold_$realLineNumber"),
                                                 )
                                             }
@@ -550,6 +596,14 @@ fun CodeEditorView(
                                         processed = CodeEditorUtils.applySmartAutoIndent(displayTfv, processed, config.tabSize)
                                     }
                                     if (config.autoClosePairs && processed.text == next.text) {
+                                        processed = SmartEditingEngine.processSmartEdit(
+                                            previous = displayTfv,
+                                            next = processed,
+                                            language = language,
+                                            autoClosePairs = true,
+                                        )
+                                    }
+                                    if (config.autoClosePairs && processed.text == next.text) {
                                         processed = CodeIntelligenceEngine.applyAutoClose(displayTfv, processed, language)
                                     }
                                     if (!isFoldedView) {
@@ -581,35 +635,71 @@ fun CodeEditorView(
                                     .then(if (config.wordWrap) Modifier.fillMaxWidth() else Modifier.width(dynamicUnwrappedWidthDp))
                                     .drawBehind {
                                         val layout = textLayoutResult ?: return@drawBehind
+                                        if (layout.lineCount <= 0 || layout.layoutInput.text.text != displayTfv.text) {
+                                            return@drawBehind
+                                        }
+                                        val maxLen = layout.layoutInput.text.length
+                                        val maxLine = layout.lineCount - 1
                                         for (visIdx in visibleLineOffsets.indices) {
                                             val realLine = foldProjection.visibleLineToRealLine.getOrElse(visIdx) { visIdx + 1 }
                                             val isErr = realLine in errorLines
                                             val isWarn = !isErr && realLine in warningLines
                                             if (!isErr && !isWarn) continue
-                                            val startOff = visibleLineOffsets[visIdx].coerceIn(0, displayTfv.text.length)
+                                            val startOff = visibleLineOffsets[visIdx].coerceIn(0, maxLen)
                                             val endOff = if (visIdx + 1 < visibleLineOffsets.size) {
-                                                (visibleLineOffsets[visIdx + 1] - 1).coerceIn(startOff, displayTfv.text.length)
+                                                (visibleLineOffsets[visIdx + 1] - 1).coerceIn(startOff, maxLen)
                                             } else {
-                                                displayTfv.text.length
+                                                maxLen
                                             }
-                                            val top = layout.getLineTop(layout.getLineForOffset(startOff))
-                                            val bottom = layout.getLineBottom(layout.getLineForOffset(endOff))
-                                            drawRect(
-                                                color = if (isErr) theme.errorLineBg else EditorWarningLine,
-                                                topLeft = Offset(-12.dp.toPx(), top),
-                                                size = Size(size.width + 24.dp.toPx(), bottom - top),
-                                            )
+                                            val top = layout.getLineTop(layout.getLineForOffset(startOff).coerceIn(0, maxLine))
+                                            val bottom = layout.getLineBottom(layout.getLineForOffset(endOff).coerceIn(0, maxLine))
+                                            val rectHeight = (bottom - top).coerceAtLeast(0f)
+                                            if (rectHeight > 0f) {
+                                                drawRect(
+                                                    color = if (isErr) theme.errorLineBg else EditorWarningLine,
+                                                    topLeft = Offset(-12.dp.toPx(), top),
+                                                    size = Size(size.width + 24.dp.toPx(), rectHeight),
+                                                )
+                                            }
                                         }
                                         if (config.highlightActiveLine) {
-                                            val safeCursor = displayTfv.selection.start.coerceIn(0, displayTfv.text.length)
-                                            val vLine = layout.getLineForOffset(safeCursor)
+                                            val safeCursor = displayTfv.selection.start.coerceIn(0, maxLen)
+                                            val vLine = layout.getLineForOffset(safeCursor).coerceIn(0, maxLine)
                                             val top = layout.getLineTop(vLine)
                                             val bottom = layout.getLineBottom(vLine)
-                                            drawRect(
-                                                color = theme.activeLineBg,
-                                                topLeft = Offset(-12.dp.toPx(), top),
-                                                size = Size(size.width + 24.dp.toPx(), bottom - top),
-                                            )
+                                            val rectHeight = (bottom - top).coerceAtLeast(0f)
+                                            if (rectHeight > 0f) {
+                                                drawRect(
+                                                    color = theme.activeLineBg,
+                                                    topLeft = Offset(-12.dp.toPx(), top),
+                                                    size = Size(size.width + 24.dp.toPx(), rectHeight),
+                                                )
+                                            }
+                                        }
+                                        // Highlight all occurrences of active variable / symbol under cursor
+                                        if (!isFoldedView && occurrenceRanges.size >= 2) {
+                                            val occColor = LiquidRimCyan.copy(alpha = 0.22f)
+                                            for (range in occurrenceRanges.take(64)) {
+                                                val s = range.first.coerceIn(0, maxLen)
+                                                val e = (range.last + 1).coerceIn(s, maxLen)
+                                                if (e <= s) continue
+                                                runCatching {
+                                                    val startBox = layout.getBoundingBox(s)
+                                                    val endBox = layout.getBoundingBox((e - 1).coerceAtLeast(s))
+                                                    val left = minOf(startBox.left, endBox.left)
+                                                    val right = maxOf(startBox.right, endBox.right)
+                                                    val top = minOf(startBox.top, endBox.top)
+                                                    val bottom = maxOf(startBox.bottom, endBox.bottom)
+                                                    val w = (right - left).coerceAtLeast(2f)
+                                                    val h = (bottom - top).coerceAtLeast(2f)
+                                                    drawRoundRect(
+                                                        color = occColor,
+                                                        topLeft = Offset(left - 1.5f, top),
+                                                        size = Size(w + 3f, h),
+                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     .testTag("code_editor_input"),
@@ -677,7 +767,7 @@ fun CodeEditorView(
                 }
             }
 
-            if (config.showStatusBar) {
+            if (config.showStatusBar && !compactStatusBarHidden) {
                 HorizontalDivider(color = theme.border)
                 Surface(color = theme.statusBarBg) {
                     Row(
@@ -827,11 +917,12 @@ private fun CodeMinimapStrip(
             }
             .testTag("code_minimap"),
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val total = previewLines.size.coerceAtLeast(1)
         val rowPitch = (size.height / total.coerceAtLeast(45)).coerceIn(2.2f, 5.5f)
         val barHeight = (rowPitch * 0.62f).coerceAtLeast(1.4f)
         val horizontalPad = 5.dp.toPx()
-        val usableWidth = (size.width - horizontalPad * 2).coerceAtLeast(8f)
+        val usableWidth = (size.width - horizontalPad * 2).coerceAtLeast(4f)
 
         previewLines.forEachIndexed { idx, rawLine ->
             val y = idx * rowPitch + 4f
@@ -856,7 +947,8 @@ private fun CodeMinimapStrip(
                 val indentRatio = ((rawLine.length - trimmed.length).coerceAtMost(24) / 60f)
                 val lengthRatio = (trimmed.length.coerceAtMost(64) / 64f).coerceAtLeast(0.12f)
                 val startX = horizontalPad + indentRatio * usableWidth
-                val width = (lengthRatio * usableWidth).coerceAtMost(size.width - startX - 3f)
+                val maxBarW = (size.width - startX - 3f).coerceAtLeast(0f)
+                val width = (lengthRatio * usableWidth).coerceAtMost(maxBarW)
                 val tint = when {
                     trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("/*") || trimmed.startsWith("<!--") ->
                         theme.syntaxComment
@@ -869,16 +961,21 @@ private fun CodeMinimapStrip(
                     trimmed.startsWith("$") -> theme.syntaxVariable
                     else -> theme.textMuted
                 }
-                drawRect(
-                    color = tint.copy(alpha = 0.72f),
-                    topLeft = Offset(startX, y),
-                    size = Size(width.coerceAtLeast(2f), barHeight),
-                )
+                if (width > 0f) {
+                    drawRect(
+                        color = tint.copy(alpha = 0.72f),
+                        topLeft = Offset(startX, y),
+                        size = Size(width.coerceAtLeast(2f).coerceAtMost(maxBarW.coerceAtLeast(2f)), barHeight),
+                    )
+                }
             }
         }
 
-        val viewportHeight = (size.height * 0.24f).coerceIn(28f, size.height)
-        val viewportTop = ((size.height - viewportHeight) * scrollFraction).coerceIn(0f, size.height - viewportHeight)
+        val minViewport = minOf(28f, size.height)
+        val viewportHeight = (size.height * 0.24f).coerceIn(minViewport, size.height)
+        val maxViewportTop = (size.height - viewportHeight).coerceAtLeast(0f)
+        val safeFraction = if (scrollFraction.isFinite()) scrollFraction.coerceIn(0f, 1f) else 0f
+        val viewportTop = (maxViewportTop * safeFraction).coerceIn(0f, maxViewportTop)
         drawRect(
             color = theme.accent.copy(alpha = 0.16f),
             topLeft = Offset(0f, viewportTop),
@@ -887,7 +984,7 @@ private fun CodeMinimapStrip(
         drawRect(
             color = theme.accent.copy(alpha = 0.65f),
             topLeft = Offset(0f, viewportTop),
-            size = Size(2.dp.toPx(), viewportHeight),
+            size = Size(2.dp.toPx().coerceAtMost(size.width), viewportHeight),
         )
     }
 }

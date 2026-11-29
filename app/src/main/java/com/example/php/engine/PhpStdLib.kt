@@ -272,7 +272,9 @@ object PhpStdLib {
             }
             "str_pad" -> {
                 val s = args.getOrNull(0)?.toPhpString() ?: ""
-                val len = (args.getOrNull(1)?.toInt() ?: 0L).coerceIn(s.length.toLong(), 65_536L).toInt()
+                val requested = args.getOrNull(1)?.toInt() ?: 0L
+                val maxLen = maxOf(s.length.toLong(), 65_536L)
+                val len = requested.coerceIn(s.length.toLong(), maxLen).toInt()
                 val pad = args.getOrNull(2)?.toPhpString()?.firstOrNull() ?: ' '
                 PhpString(s.padEnd(len, pad))
             }

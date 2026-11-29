@@ -27,16 +27,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +62,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +83,11 @@ import com.example.ai.ChatRole
 import com.example.ai.ConnectionHealthState
 import com.example.ai.ConnectionStatus
 import com.example.ai.GeneratedPhpProject
+import com.example.ai.ProAiAttachment
+import com.example.ai.ProAiAttachmentKind
+import com.example.ai.ProAiErrorSeverity
+import com.example.ai.ProAiSmartSuggestion
+import com.example.ai.ProAiStructuredErrorItem
 import com.example.data.local.AiChatSessionEntity
 import com.example.ui.editor.CodeLanguage
 import com.example.ui.editor.EditorThemeRegistry
@@ -202,7 +218,7 @@ fun ConnectionDiagnosticsBanner(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "تشخيص اتصال وسرعة البوت",
+                            text = "تشخيص اتصال وسرعة ProAi",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = IdeTextPrimary,
@@ -487,6 +503,8 @@ fun AiChatBubbleRow(
     onCopySingleFile: (String, String) -> Unit,
     onRunProjectInPhp: (GeneratedPhpProject) -> Unit,
     onOpenProjectInEditor: (GeneratedPhpProject) -> Unit,
+    onDownloadProjectZip: (GeneratedPhpProject) -> Unit = {},
+    onDownloadSingleFile: (String, String) -> Unit = { _, _ -> },
     onConfirmBuildProject: (String) -> Unit = {},
 ) {
     val isUser = message.role == ChatRole.USER
@@ -521,8 +539,25 @@ fun AiChatBubbleRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (!isUser) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(LiquidRimCyan.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = LiquidRimCyan,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
                         Text(
-                            text = if (isUser) "أنت" else "مساعد Gemini PHP",
+                            text = if (isUser) "أنت" else "ProAi",
+                            fontFamily = if (isUser) null else JetBrainsMonoFamily,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = if (isUser) LiquidRimCyan else ServerEmerald,
@@ -623,6 +658,36 @@ fun AiChatBubbleRow(
                     }
                 }
 
+                if (message.attachmentsSummary.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        message.attachmentsSummary.forEach { label ->
+                            Surface(
+                                color = LiquidRimCyan.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.8.dp, LiquidRimCyan.copy(alpha = 0.45f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = IdeTextPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (message.isStreaming && message.text.isBlank() && message.generatedProject == null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -685,6 +750,8 @@ fun AiChatBubbleRow(
                 onCopySingleFile = onCopySingleFile,
                 onRunProjectInPhp = { onRunProjectInPhp(project) },
                 onOpenProjectInEditor = { onOpenProjectInEditor(project) },
+                onDownloadProjectZip = { onDownloadProjectZip(project) },
+                onDownloadSingleFile = onDownloadSingleFile,
             )
         }
     }
@@ -699,6 +766,8 @@ fun GeneratedProjectCard(
     onCopySingleFile: (String, String) -> Unit,
     onRunProjectInPhp: () -> Unit,
     onOpenProjectInEditor: () -> Unit,
+    onDownloadProjectZip: () -> Unit = {},
+    onDownloadSingleFile: (String, String) -> Unit = { _, _ -> },
 ) {
     var selectedFileIdx by remember(project.name) { mutableIntStateOf(0) }
 
@@ -846,13 +915,24 @@ fun GeneratedProjectCard(
                             )
                         }
                         if (!isStreaming) {
-                            TextButton(
-                                onClick = { onCopySingleFile(activeFile.path, activeFile.content) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(13.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("نسخ الملف", color = LiquidRimCyan, style = MaterialTheme.typography.labelSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { onDownloadSingleFile(activeFile.path, activeFile.content) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("pro_ai_download_single_file_btn"),
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, tint = ServerEmerald, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("تحميل", color = ServerEmerald, style = MaterialTheme.typography.labelSmall)
+                                }
+                                TextButton(
+                                    onClick = { onCopySingleFile(activeFile.path, activeFile.content) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("نسخ", color = LiquidRimCyan, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -878,48 +958,426 @@ fun GeneratedProjectCard(
             }
 
             if (!isStreaming) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LiquidGlassPrimaryButton(
-                        onClick = onRunProjectInPhp,
-                        cornerRadius = 16.dp,
-                        accentStart = ServerEmerald,
-                        accentEnd = LiquidRimCyan,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_run_project_btn"),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("تشغيل في PHP", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                        LiquidGlassPrimaryButton(
+                            onClick = onRunProjectInPhp,
+                            cornerRadius = 16.dp,
+                            accentStart = ServerEmerald,
+                            accentEnd = LiquidRimCyan,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ai_run_project_btn"),
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("تشغيل في PHP", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                        }
+
+                        LiquidGlassSecondaryButton(
+                            onClick = onOpenProjectInEditor,
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("ai_open_editor_btn"),
+                        ) {
+                            Icon(Icons.Default.Code, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("المحرر", color = LiquidRimCyan, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
 
-                    LiquidGlassSecondaryButton(
-                        onClick = onOpenProjectInEditor,
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("ai_open_editor_btn"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Default.Code, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("المحرر", color = LiquidRimCyan, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
-                    }
+                        LiquidGlassSecondaryButton(
+                            onClick = onDownloadProjectZip,
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pro_ai_download_project_btn"),
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = ServerEmerald, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("تحميل المشروع (ZIP)", color = ServerEmerald, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                        }
 
-                    LiquidGlassSecondaryButton(
-                        onClick = onCopyFullProject,
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("ai_copy_project_btn"),
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = IdeTextPrimary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("نسخ الكل", color = IdeTextPrimary, style = MaterialTheme.typography.labelMedium)
+                        LiquidGlassSecondaryButton(
+                            onClick = onCopyFullProject,
+                            cornerRadius = 16.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.testTag("ai_copy_project_btn"),
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = IdeTextPrimary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("نسخ الكل", color = IdeTextPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * Organized Structured Error Viewer inside ProAi showing syntax/linter, runtime, and cloud errors
+ * with severity badges, file/line context, and 1-tap AI fix actions.
+ */
+@Composable
+fun ProAiStructuredErrorsCard(
+    errors: List<ProAiStructuredErrorItem>,
+    onFixError: (ProAiStructuredErrorItem) -> Unit,
+    onRetryCloud: (() -> Unit)? = null,
+    onDismissCloudError: (() -> Unit)? = null,
+) {
+    if (errors.isEmpty()) return
+    var expanded by remember(errors.size) { mutableStateOf(true) }
+    val errorCount = errors.count { it.severity == ProAiErrorSeverity.ERROR }
+    val warnCount = errors.count { it.severity == ProAiErrorSeverity.WARNING }
+
+    LiquidGlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("pro_ai_structured_errors_card"),
+        cornerRadius = 22.dp,
+        isHighlighted = errorCount > 0,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Icon(
+                        imageVector = if (errorCount > 0) Icons.Default.ErrorOutline else Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = if (errorCount > 0) LogError else StatusAmber,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "نتائج فحص الأخطاء المنظمة",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = IdeTextPrimary,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (errorCount > 0) {
+                        Surface(
+                            color = LogError.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(100.dp),
+                            border = BorderStroke(0.8.dp, LogError.copy(alpha = 0.45f)),
+                        ) {
+                            Text(
+                                text = "$errorCount خطأ",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LogError,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (warnCount > 0) {
+                        Surface(
+                            color = StatusAmber.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(100.dp),
+                            border = BorderStroke(0.8.dp, StatusAmber.copy(alpha = 0.45f)),
+                        ) {
+                            Text(
+                                text = "$warnCount تحذير",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusAmber,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (expanded) "إخفاء" else "عرض",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LiquidRimCyan,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    errors.take(5).forEach { item ->
+                        val tint = when (item.severity) {
+                            ProAiErrorSeverity.ERROR -> LogError
+                            ProAiErrorSeverity.WARNING -> StatusAmber
+                            ProAiErrorSeverity.INFO -> LiquidRimCyan
+                        }
+                        Surface(
+                            color = LiquidGlassRecessed,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.9.dp, tint.copy(alpha = 0.42f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tint,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        val loc = buildString {
+                                            item.filePath?.let { append(it.substringAfterLast('/')) }
+                                            item.lineNumber?.let { append(":$it") }
+                                        }.ifBlank { item.source }
+                                        Text(
+                                            text = loc,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            color = IdeTextSecondary,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = item.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IdeTextPrimary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (item.quickFixPrompt != null) {
+                                        Surface(
+                                            onClick = { onFixError(item) },
+                                            color = LiquidRimCyan.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(0.8.dp, LiquidRimCyan.copy(alpha = 0.55f)),
+                                            modifier = Modifier.testTag("pro_ai_fix_error_${item.id}"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(13.dp))
+                                                Text("إصلاح بـ ProAi", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = LiquidRimCyan)
+                                            }
+                                        }
+                                    } else {
+                                        if (onRetryCloud != null) {
+                                            TextButton(
+                                                onClick = onRetryCloud,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("إعادة المحاولة", color = LiquidRimCyan, fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (onDismissCloudError != null) {
+                                            TextButton(
+                                                onClick = onDismissCloudError,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text("تجاهل", color = IdeTextSecondary, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Smart Code-Context Suggestions strip dynamically tailored to the currently open file & project.
+ */
+@Composable
+fun ProAiContextSuggestionsStrip(
+    activeFilePath: String?,
+    includeContext: Boolean,
+    suggestions: List<ProAiSmartSuggestion>,
+    onToggleIncludeContext: () -> Unit,
+    onPickSuggestion: (ProAiSmartSuggestion) -> Unit,
+) {
+    if (activeFilePath.isNullOrBlank() || suggestions.isEmpty()) return
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("pro_ai_context_suggestions"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Default.Code, contentDescription = null, tint = ServerEmerald, modifier = Modifier.size(14.dp))
+                Text(
+                    text = "اقتراحات ذكية لملف ${activeFilePath.substringAfterLast('/')}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = IdeTextPrimary,
+                )
+            }
+            LiquidGlassChip(
+                label = if (includeContext) "السياق مفعّل" else "السياق متوقف",
+                selected = includeContext,
+                accentColor = ServerEmerald,
+                onClick = onToggleIncludeContext,
+                modifier = Modifier.testTag("pro_ai_toggle_context_chip"),
+            )
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            items(suggestions, key = { it.id }) { suggestion ->
+                Surface(
+                    onClick = { onPickSuggestion(suggestion) },
+                    color = LiquidGlassFillClear,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.9.dp, LiquidRimCyan.copy(alpha = 0.42f)),
+                    modifier = Modifier.testTag("pro_ai_suggestion_${suggestion.id}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = suggestion.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = LiquidRimCyan,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = suggestion.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = IdeTextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Pending Multimodal Attachments strip (ZIP, Images, Video, Text/Code) right above the ProAi composer.
+ */
+@Composable
+fun ProAiPendingAttachmentsRow(
+    attachments: List<ProAiAttachment>,
+    isProcessing: Boolean,
+    onRemove: (String) -> Unit,
+) {
+    if (attachments.isEmpty() && !isProcessing) return
+
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("pro_ai_pending_attachments"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isProcessing) {
+            item(key = "att_loading") {
+                Surface(
+                    color = LiquidGlassFillDense,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.9.dp, LiquidRimCyan.copy(alpha = 0.5f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = LiquidRimCyan)
+                        Text("جارٍ تجهيز الملف...", style = MaterialTheme.typography.labelSmall, color = IdeTextPrimary)
+                    }
+                }
+            }
+        }
+        items(attachments, key = { it.id }) { att ->
+            val (icon, tint) = when (att.kind) {
+                ProAiAttachmentKind.IMAGE -> Icons.Default.Image to LiquidRimCyan
+                ProAiAttachmentKind.VIDEO -> Icons.Default.Videocam to LiquidRimViolet
+                ProAiAttachmentKind.ZIP -> Icons.Default.Archive to ServerEmerald
+                ProAiAttachmentKind.TEXT_CODE -> Icons.Default.Description to StatusAmber
+            }
+            Surface(
+                color = LiquidGlassFillDense,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, tint.copy(alpha = 0.55f)),
+                modifier = Modifier.testTag("pro_ai_attachment_chip_${att.id}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(icon, contentDescription = att.kind.label, tint = tint, modifier = Modifier.size(16.dp))
+                    Column {
+                        Text(
+                            text = att.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = IdeTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 140.dp),
+                        )
+                        if (att.mediaSummary.isNotBlank()) {
+                            Text(
+                                text = "${att.kind.label} • ${att.mediaSummary}",
+                                fontSize = 9.5.sp,
+                                color = tint,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onRemove(att.id) },
+                        modifier = Modifier.size(24.dp),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "إزالة المرفق", tint = IdeTextMuted, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+

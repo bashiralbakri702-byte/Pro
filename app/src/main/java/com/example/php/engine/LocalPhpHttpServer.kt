@@ -15,7 +15,9 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -23,7 +25,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 sealed class ServerRuntimeState {
     data object Stopped : ServerRuntimeState()
-    data class Running(val projectId: String, val port: Int, val baseUrl: String) : ServerRuntimeState()
+    data class Running(
+        val projectId: String,
+        val port: Int,
+        val baseUrl: String,
+        val lanUrl: String? = null,
+        val isLanEnabled: Boolean = false,
+    ) : ServerRuntimeState()
     data class Error(val message: String) : ServerRuntimeState()
 }
 
@@ -56,6 +64,7 @@ class LocalPhpHttpServer {
         entryFile: String,
         preferredPort: Int,
         displayErrors: Boolean,
+        allowLanAccess: Boolean = false,
         onLog: (ExecutionLogEntity) -> Unit,
     ): ServerRuntimeState {
         stop()
@@ -66,7 +75,7 @@ class LocalPhpHttpServer {
         activeDisplayErrors = displayErrors
         onLogCallback = onLog
 
-        val boundSocket = bindAvailableSocket(preferredPort)
+        val boundSocket = bindAvailableSocket(preferredPort, allowLanAccess)
         if (boundSocket == null) {
             val err = ServerRuntimeState.Error("تعذر فتح منفذ الشبكة المحلي")
             _state.value = err
@@ -75,19 +84,31 @@ class LocalPhpHttpServer {
 
         serverSocket = boundSocket
         val actualPort = boundSocket.localPort
+        val lanIp = if (allowLanAccess) detectLocalLanIpv4() else null
+        val lanUrl = lanIp?.let { "http://$it:$actualPort" }
         val runningState = ServerRuntimeState.Running(
             projectId = projectId,
             port = actualPort,
             baseUrl = "http://127.0.0.1:$actualPort",
+            lanUrl = lanUrl,
+            isLanEnabled = allowLanAccess,
         )
         _state.value = runningState
+
+        val startMsg = if (allowLanAccess && lanUrl != null) {
+            "تم تشغيل خادم PHP المحلي على http://127.0.0.1:$actualPort وعلى شبكة Wi-Fi: $lanUrl"
+        } else if (allowLanAccess) {
+            "تم تشغيل خادم PHP المحلي على 0.0.0.0:$actualPort (لم يُكتشف عنوان Wi-Fi محلي حالياً)"
+        } else {
+            "تم تشغيل خادم PHP المحلي على http://127.0.0.1:$actualPort"
+        }
 
         onLog(
             ExecutionLogEntity(
                 projectId = projectId,
                 level = LogLevel.CONSOLE.name,
                 statusCode = 0,
-                message = "تم تشغيل خادم PHP المحلي على http://127.0.0.1:$actualPort",
+                message = startMsg,
             ),
         )
 
@@ -117,16 +138,50 @@ class LocalPhpHttpServer {
         _state.value = ServerRuntimeState.Stopped
     }
 
-    private fun bindAvailableSocket(preferredPort: Int): ServerSocket? {
+    private fun bindAvailableSocket(preferredPort: Int, allowLanAccess: Boolean): ServerSocket? {
+        val bindAddress = InetAddress.getByName(if (allowLanAccess) "0.0.0.0" else "127.0.0.1")
         val candidates = listOf(preferredPort, preferredPort + 1, preferredPort + 2, 8088, 8090, 0)
         for (port in candidates) {
             try {
-                return ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))
+                return ServerSocket(port, 50, bindAddress)
             } catch (_: Exception) {
                 // try next
             }
         }
         return null
+    }
+
+    companion object {
+        private const val MAX_HEADERS = 100
+        private const val MAX_HEADER_LINE_BYTES = 16 * 1024
+        private const val MAX_STATIC_FILE_BYTES = 25L * 1024L * 1024L
+
+        /**
+         * Discovers the device's active local Wi-Fi / LAN IPv4 address using standard Java
+         * NetworkInterface enumeration (no sensitive location or Wi-Fi permissions required).
+         */
+        fun detectLocalLanIpv4(): String? = runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            var fallbackPrivate: String? = null
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+                val ifaceName = iface.name.lowercase()
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        // Prefer wlan/wifi interfaces over cellular/tethering
+                        if (ifaceName.contains("wlan") || ifaceName.contains("wifi") || ifaceName.contains("eth")) {
+                            return ip
+                        }
+                        if (fallbackPrivate == null) fallbackPrivate = ip
+                    }
+                }
+            }
+            fallbackPrivate
+        }.getOrNull()
     }
 
     private fun handleClient(socket: Socket, port: Int) {
@@ -454,11 +509,5 @@ class LocalPhpHttpServer {
         "woff" -> "font/woff"
         "txt", "md", "sql", "xml" -> "text/plain; charset=UTF-8"
         else -> "application/octet-stream"
-    }
-
-    companion object {
-        private const val MAX_HEADERS = 100
-        private const val MAX_HEADER_LINE_BYTES = 16 * 1024
-        private const val MAX_STATIC_FILE_BYTES = 25L * 1024L * 1024L
     }
 }

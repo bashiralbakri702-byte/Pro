@@ -2,6 +2,7 @@ package com.example.ui.editor
 
 import android.content.Context
 import androidx.compose.ui.graphics.Color
+import com.example.ui.theme.AppUiThemeMode
 
 enum class EditorThemeId(
     val displayName: String,
@@ -263,6 +264,10 @@ class EditorPreferencesStore(context: Context) {
         } else {
             savedExts.mapNotNull { runCatching { EditorExtensionId.valueOf(it) }.getOrNull() }.toSet()
         }
+        val uiThemeName = prefs.getString("app_ui_theme_mode", AppUiThemeMode.DARK_LIQUID_GLASS.name)
+        val appUiThemeMode = runCatching {
+            AppUiThemeMode.valueOf(uiThemeName ?: AppUiThemeMode.DARK_LIQUID_GLASS.name)
+        }.getOrDefault(AppUiThemeMode.DARK_LIQUID_GLASS)
         return CodeEditorConfig(
             fontSizeSp = prefs.getFloat("font_size_sp", 13.5f).coerceIn(10f, 24f),
             showLineNumbers = prefs.getBoolean("show_line_numbers", true),
@@ -278,6 +283,9 @@ class EditorPreferencesStore(context: Context) {
             syntaxHighlighting = prefs.getBoolean("syntax_highlighting", true),
             showLiveLinterBar = prefs.getBoolean("show_live_linter_bar", true),
             enabledExtensions = enabledExtensions,
+            shortcutOrbOnLeft = prefs.getBoolean("shortcut_orb_on_left", false),
+            allowLanServer = prefs.getBoolean("allow_lan_server", false),
+            appUiThemeMode = appUiThemeMode,
         )
     }
 
@@ -297,6 +305,9 @@ class EditorPreferencesStore(context: Context) {
             .putBoolean("syntax_highlighting", config.syntaxHighlighting)
             .putBoolean("show_live_linter_bar", config.showLiveLinterBar)
             .putStringSet("enabled_extensions", config.enabledExtensions.map { it.name }.toSet())
+            .putBoolean("shortcut_orb_on_left", config.shortcutOrbOnLeft)
+            .putBoolean("allow_lan_server", config.allowLanServer)
+            .putString("app_ui_theme_mode", config.appUiThemeMode.name)
             .apply()
     }
 }

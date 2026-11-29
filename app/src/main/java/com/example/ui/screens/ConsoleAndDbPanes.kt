@@ -23,10 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClearAll
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,8 +42,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -279,10 +284,14 @@ fun ConsolePane(
 fun ProjectSettingsPane(
     project: PhpProjectEntity,
     remoteProfiles: List<RemoteServerProfileEntity>,
+    allowLanServer: Boolean = false,
+    lanPreviewUrl: String? = null,
+    onToggleLanServer: (Boolean) -> Unit = {},
     onSaveSettings: (String, String, Int, Boolean, ProjectRunMode, String?) -> Unit,
     onExportZip: () -> Unit,
     onOpenRemoteManager: () -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
     var name by remember(project.id) { mutableStateOf(project.name) }
     var entryFile by remember(project.id) { mutableStateOf(project.entryFile) }
     var portStr by remember(project.id) { mutableStateOf(project.port.toString()) }
@@ -397,6 +406,81 @@ fun ProjectSettingsPane(
                             accentColor = LiquidRimViolet,
                             onClick = { runMode = ProjectRunMode.REMOTE_SERVER },
                         )
+                    }
+
+                    if (runMode == ProjectRunMode.LOCAL_ENGINE) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Default.Wifi, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(16.dp))
+                                    Text("معاينة عبر شبكة Wi-Fi (LAN)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = IdeTextPrimary)
+                                }
+                                Text(
+                                    "يتيح فتح مشروعك من متصفح الحاسوب أو أي هاتف آخر على نفس الشبكة المحلية",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IdeTextSecondary,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            LiquidGlassSwitch(
+                                checked = allowLanServer,
+                                onCheckedChange = onToggleLanServer,
+                                modifier = Modifier.testTag("settings_lan_toggle"),
+                            )
+                        }
+
+                        if (allowLanServer) {
+                            Surface(
+                                color = LogSuccess.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, LogSuccess.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (lanPreviewUrl != null) "رابط الشبكة المحلية النشط:" else "بانتظار اتصال Wi-Fi...",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = LogSuccess,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (lanPreviewUrl != null) {
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                Text(
+                                                    text = lanPreviewUrl,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 12.sp,
+                                                    color = IdeTextPrimary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (lanPreviewUrl != null) {
+                                        IconButton(
+                                            onClick = { clipboard.setText(AnnotatedString(lanPreviewUrl)) },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رابط Wi-Fi", tint = LiquidRimCyan, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (runMode == ProjectRunMode.REMOTE_SERVER) {

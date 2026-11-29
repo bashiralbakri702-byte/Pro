@@ -1,14 +1,23 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +28,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,17 +44,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -63,8 +77,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -74,13 +86,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -88,11 +104,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.R
+import com.example.ai.AiProjectBuilderViewModel
+import com.example.ai.ProAiCodeContext
 import com.example.data.local.BlankProjectStarter
 import com.example.data.local.PhpProjectEntity
 import com.example.data.local.ProjectRunMode
+import com.example.data.local.RemoteServerProfileEntity
 import com.example.data.local.StarterTemplate
 import com.example.php.engine.ServerRuntimeState
+import com.example.ui.editor.CodeEditorConfig
 import com.example.ui.theme.IdeOutline
 import com.example.ui.theme.IdeTextMuted
 import com.example.ui.theme.IdeTextPrimary
@@ -103,11 +123,14 @@ import com.example.ui.theme.LiquidGlassCard
 import com.example.ui.theme.LiquidGlassFillClear
 import com.example.ui.theme.LiquidGlassFillDense
 import com.example.ui.theme.LiquidGlassFillHeavy
+import com.example.ui.theme.LiquidGlassFloatingNavBar
+import com.example.ui.theme.LiquidGlassIconButton
 import com.example.ui.theme.LiquidGlassPrimaryButton
 import com.example.ui.theme.LiquidGlassSecondaryButton
 import com.example.ui.theme.LiquidGlassSheetTopRim
 import com.example.ui.theme.LiquidGlassTextField
-import com.example.ui.theme.LiquidGlassTopBarContainer
+import com.example.ui.theme.LiquidNavItem
+import com.example.ui.theme.LiquidRimBlue
 import com.example.ui.theme.LiquidRimCyan
 import com.example.ui.theme.LiquidRimViolet
 import com.example.ui.theme.LogError
@@ -116,12 +139,27 @@ import com.example.ui.theme.liquidGlassSlab
 import com.example.ui.theme.liquidRimBrush
 import com.example.ui.viewmodel.PhpStudioViewModel
 import com.example.ui.viewmodel.WorkspaceTab
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class HubNavTab(val label: String) {
+    HOME("الرئيسية"),
+    PROJECTS("المشاريع"),
+    PRO_AI("ProAi"),
+    BACKUP("النسخ"),
+    SETTINGS("الإعدادات"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectsHubScreen(
     viewModel: PhpStudioViewModel,
+    aiViewModel: AiProjectBuilderViewModel? = null,
+    codeContext: ProAiCodeContext? = null,
     projects: List<PhpProjectEntity>,
+    remoteProfiles: List<RemoteServerProfileEntity> = emptyList(),
+    editorConfig: CodeEditorConfig = CodeEditorConfig(),
     serverState: ServerRuntimeState,
     isImporting: Boolean,
     onOpenWorkspace: (String, WorkspaceTab) -> Unit,
@@ -129,11 +167,21 @@ fun ProjectsHubScreen(
     onOpenAiBuilder: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
+    var activeTab by remember { mutableStateOf(HubNavTab.HOME) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var showTemplatesSheet by remember { mutableStateOf(false) }
     var showBlankProjectDialog by remember { mutableStateOf(false) }
     var showTemplateDialog by remember { mutableStateOf<StarterTemplate?>(null) }
     var projectToDelete by remember { mutableStateOf<PhpProjectEntity?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+
+    // Back press from secondary Hub tabs smoothly returns to HOME
+    if (activeTab != HubNavTab.HOME) {
+        BackHandler { activeTab = HubNavTab.HOME }
+    }
 
     val filteredProjects = remember(projects, searchQuery) {
         val q = searchQuery.trim()
@@ -159,249 +207,359 @@ fun ProjectsHubScreen(
         }
     }
 
+    val fullBackupCreator = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportFullBackupToUri(uri)
+        }
+    }
+
+    val fullBackupRestorer = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreFullBackupFromUri(uri)
+        }
+    }
+
+    fun exportSingleProject(project: PhpProjectEntity) {
+        viewModel.exportProjectZip(project) { zipFile ->
+            runCatching {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    zipFile,
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "مشاركة أرشيف المشروع"))
+            }
+        }
+    }
+
+    fun launchFullBackupExport() {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        fullBackupCreator.launch("php_studio_backup_$stamp.zip")
+    }
+
+    fun launchFullBackupRestore() {
+        fullBackupRestorer.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+    }
+
+    fun hubTabIcon(tab: HubNavTab): ImageVector = when (tab) {
+        HubNavTab.HOME -> Icons.Default.Home
+        HubNavTab.PROJECTS -> Icons.Default.Folder
+        HubNavTab.PRO_AI -> Icons.Default.AutoAwesome
+        HubNavTab.BACKUP -> Icons.Default.Backup
+        HubNavTab.SETTINGS -> Icons.Default.Settings
+    }
+
+    val hideBottomNav = activeTab == HubNavTab.PRO_AI && isImeVisible
+
     LiquidGlassBackdrop {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets.statusBars,
-            topBar = {
-                LiquidGlassTopBarContainer {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = Color.Transparent,
-                            titleContentColor = IdeTextPrimary,
-                        ),
-                        title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_professional_logo_1795741943095),
-                                    contentDescription = "شعار تطبيق professional",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .border(1.2.dp, liquidRimBrush(0.8f), RoundedCornerShape(13.dp)),
-                                )
-                                Column {
-                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                        Text(
-                                            text = "professional",
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 18.sp,
-                                            color = IdeTextPrimary,
-                                        )
-                                    }
-                                    Text(
-                                        text = "بيئة تطوير PHP 8.3 • Web • SQLite",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = IdeTextSecondary,
-                                    )
-                                }
-                            }
-                        },
-                        actions = {
-                            LiquidGlassSecondaryButton(
-                                onClick = onOpenAiBuilder,
-                                cornerRadius = 14.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .height(38.dp)
-                                    .padding(end = 6.dp)
-                                    .testTag("open_ai_builder_btn"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.SmartToy,
-                                    contentDescription = "باني المشاريع بالذكاء الاصطناعي",
-                                    tint = LiquidRimCyan,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "AI",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IdeTextPrimary,
-                                )
-                            }
-                            LiquidGlassSecondaryButton(
-                                onClick = onOpenRemoteServers,
-                                cornerRadius = 14.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .height(38.dp)
-                                    .padding(end = 10.dp)
-                                    .testTag("remote_servers_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudQueue,
-                                    contentDescription = "الخوادم الخارجية",
-                                    tint = LiquidRimCyan,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "VPS",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = IdeTextPrimary,
-                                )
-                            }
-                        },
-                    )
-                }
-            },
-            floatingActionButton = {
-                LiquidGlassPrimaryButton(
-                    onClick = { showCreateSheet = true },
-                    cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .testTag("add_project_fab"),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "إضافة مشروع", tint = Color.White, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("مشروع جديد", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 880.dp),
-                ) {
-                    AnimatedVisibility(visible = isImporting) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = LiquidRimCyan,
-                            trackColor = LiquidGlassFillClear,
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets(0),
+                topBar = {
+                    if (activeTab != HubNavTab.PRO_AI) {
+                        HomeLogoTopHeader(
+                            activeTab = activeTab,
+                            serverState = serverState,
+                            onOpenRemoteServers = onOpenRemoteServers,
+                            onQuickCreate = { showCreateSheet = true },
                         )
                     }
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 112.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 880.dp),
                     ) {
-                        item {
-                            WorkspaceCommandDeck(
-                                serverState = serverState,
-                                projectCount = projects.size,
-                                onCreateBlank = { showBlankProjectDialog = true },
-                                onNewTemplate = { showCreateSheet = true },
-                                onImportFolder = { folderPicker.launch(null) },
-                                onImportZip = { zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+                        AnimatedVisibility(visible = isImporting) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = LiquidRimCyan,
+                                trackColor = LiquidGlassFillClear,
                             )
                         }
 
-                        item {
-                            AiBuilderPromoCard(onOpenAiBuilder = onOpenAiBuilder)
-                        }
-
-                        if (projects.isEmpty()) {
-                            item {
-                                EmptyProjectsCard(
-                                    onCreateBlank = { showBlankProjectDialog = true },
-                                    onSelectTemplate = { tmpl -> showTemplateDialog = tmpl },
-                                )
-                            }
-                        } else {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(
+                        // Silky-smooth directional animated transitions between all 5 Home tabs
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                val forward = targetState.ordinal >= initialState.ordinal
+                                val slideOffset: (Int) -> Int = { w -> if (forward) (w * 0.12f).toInt() else -(w * 0.12f).toInt() }
+                                (
+                                    slideInHorizontally(
+                                        initialOffsetX = slideOffset,
+                                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                                    ) + fadeIn(tween(220)) + scaleIn(initialScale = 0.98f, animationSpec = tween(260))
+                                    ) togetherWith (
+                                    slideOutHorizontally(
+                                        targetOffsetX = { w -> -slideOffset(w) / 2 },
+                                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    ) + fadeOut(tween(170))
+                                    )
+                            },
+                            label = "home_hub_tab_transition",
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        ) { tab ->
+                            when (tab) {
+                                HubNavTab.HOME -> {
+                                    LazyColumn(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+                                            .fillMaxSize()
+                                            .testTag("hub_home_tab"),
+                                        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 122.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        Text(
-                                            text = "مساحات العمل المحلية (${projects.size})",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = IdeTextPrimary,
-                                        )
-                                        Surface(
-                                            color = ServerEmerald.copy(alpha = 0.12f),
-                                            shape = RoundedCornerShape(100.dp),
-                                            border = BorderStroke(1.dp, ServerEmerald.copy(alpha = 0.4f)),
-                                        ) {
-                                            Text(
-                                                text = "Offline Ready",
-                                                fontFamily = JetBrainsMonoFamily,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = ServerEmerald,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        // Centered Signature Shortcuts Hub in the middle of the Home Screen
+                                        item {
+                                            CenteredShortcutsHubCard(
+                                                serverState = serverState,
+                                                projectCount = projects.size,
+                                                onCreateBlank = { showBlankProjectDialog = true },
+                                                onOpenProjects = { activeTab = HubNavTab.PROJECTS },
+                                                onOpenProAi = {
+                                                    if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                                                },
+                                                onOpenTemplates = { showTemplatesSheet = true },
+                                                onImportFolder = { folderPicker.launch(null) },
+                                                onImportZip = { zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+                                                onOpenBackup = { activeTab = HubNavTab.BACKUP },
+                                                onOpenRemoteServers = onOpenRemoteServers,
                                             )
                                         }
-                                    }
 
-                                    if (projects.size >= 2) {
-                                        LiquidGlassTextField(
-                                            value = searchQuery,
-                                            onValueChange = { searchQuery = it },
-                                            placeholder = "ابحث في مشاريعك...",
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.Search,
-                                                    contentDescription = null,
-                                                    tint = IdeTextMuted,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            singleLine = true,
-                                            cornerRadius = 18.dp,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("projects_search_input"),
-                                        )
+                                        // Compact ProAi Banner Card
+                                        item {
+                                            ProAiHomeBannerCard(
+                                                onOpenProAi = {
+                                                    if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                                                },
+                                            )
+                                        }
                                     }
                                 }
-                            }
 
-                            items(filteredProjects, key = { it.id }) { project ->
-                                val isRunning = serverState is ServerRuntimeState.Running &&
-                                    serverState.projectId == project.id
-                                val runningPort = (serverState as? ServerRuntimeState.Running)?.port ?: project.port
-                                ProjectCard(
-                                    project = project,
-                                    isRunning = isRunning,
-                                    activePort = runningPort,
-                                    onRun = { onOpenWorkspace(project.id, WorkspaceTab.PREVIEW) },
-                                    onEdit = { onOpenWorkspace(project.id, WorkspaceTab.EDITOR) },
-                                    onExportZip = {
-                                        viewModel.exportProjectZip(project) { zipFile ->
-                                            val uri = FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                zipFile,
-                                            )
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/zip"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                HubNavTab.PROJECTS -> {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("hub_projects_tab"),
+                                        contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 122.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        item {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Column {
+                                                        Text(
+                                                            text = "مشاريعك المحلية (${projects.size})",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = IdeTextPrimary,
+                                                        )
+                                                        Text(
+                                                            text = "حفظ تلقائي فوري • تشغيل PHP 8.3 و SQLite",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = IdeTextSecondary,
+                                                        )
+                                                    }
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Surface(
+                                                            onClick = { showTemplatesSheet = true },
+                                                            color = LiquidRimViolet.copy(alpha = 0.16f),
+                                                            shape = RoundedCornerShape(100.dp),
+                                                            border = BorderStroke(1.dp, LiquidRimViolet.copy(alpha = 0.5f)),
+                                                            modifier = Modifier.testTag("projects_open_templates_btn"),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Default.DashboardCustomize,
+                                                                    contentDescription = null,
+                                                                    tint = LiquidRimViolet,
+                                                                    modifier = Modifier.size(13.dp),
+                                                                )
+                                                                Text(
+                                                                    text = "القوالب",
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = LiquidRimViolet,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if (projects.size >= 2) {
+                                                    LiquidGlassTextField(
+                                                        value = searchQuery,
+                                                        onValueChange = { searchQuery = it },
+                                                        placeholder = "ابحث في مشاريعك...",
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Default.Search,
+                                                                contentDescription = null,
+                                                                tint = IdeTextMuted,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        },
+                                                        singleLine = true,
+                                                        cornerRadius = 18.dp,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("projects_search_input"),
+                                                    )
+                                                }
                                             }
-                                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة أرشيف المشروع"))
                                         }
-                                    },
-                                    onDelete = { projectToDelete = project },
+
+                                        if (projects.isEmpty()) {
+                                            item {
+                                                EmptyProjectsCard(
+                                                    onCreateBlank = { showBlankProjectDialog = true },
+                                                    onSelectTemplate = { tmpl -> showTemplateDialog = tmpl },
+                                                )
+                                            }
+                                        } else {
+                                            items(filteredProjects, key = { it.id }) { project ->
+                                                val isRunning = serverState is ServerRuntimeState.Running &&
+                                                    serverState.projectId == project.id
+                                                val runningPort = (serverState as? ServerRuntimeState.Running)?.port ?: project.port
+                                                ProjectCard(
+                                                    project = project,
+                                                    isRunning = isRunning,
+                                                    activePort = runningPort,
+                                                    onRun = { onOpenWorkspace(project.id, WorkspaceTab.PREVIEW) },
+                                                    onEdit = { onOpenWorkspace(project.id, WorkspaceTab.EDITOR) },
+                                                    onExportZip = { exportSingleProject(project) },
+                                                    onDelete = { projectToDelete = project },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HubNavTab.PRO_AI -> if (aiViewModel != null) {
+                                    AiProjectBuilderScreen(
+                                        aiViewModel = aiViewModel,
+                                        codeContext = codeContext,
+                                        onBack = { activeTab = HubNavTab.HOME },
+                                        onInstallGeneratedProject = { generated, targetTab ->
+                                            viewModel.createAiGeneratedProject(
+                                                name = generated.name,
+                                                entryFile = generated.entryFile,
+                                                files = generated.files.map { it.path to it.content },
+                                            ) { newProjectId ->
+                                                onOpenWorkspace(newProjectId, targetTab)
+                                            }
+                                        },
+                                        onShowMessage = { msg -> viewModel.showToast(msg) },
+                                        embeddedInHub = true,
+                                    )
+                                }
+
+                                HubNavTab.BACKUP -> HomeBackupTab(
+                                    projects = projects,
+                                    remoteProfileCount = remoteProfiles.size,
+                                    onExportFullBackup = { launchFullBackupExport() },
+                                    onRestoreFullBackup = { launchFullBackupRestore() },
+                                    onImportFolder = { folderPicker.launch(null) },
+                                    onImportZip = { zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+                                    onExportSingleProject = { proj -> exportSingleProject(proj) },
+                                )
+
+                                HubNavTab.SETTINGS -> HomeAppSettingsTab(
+                                    config = editorConfig,
+                                    onUpdateConfig = { transform -> viewModel.updateEditorConfig(transform) },
+                                    onToggleLanServer = { enabled -> viewModel.toggleLanServerMode(enabled) },
+                                    onOpenRemoteServers = onOpenRemoteServers,
                                 )
                             }
                         }
                     }
                 }
+            }
+
+            // Truly Floating Liquid Glass Navigation Bar detached over scrolling content
+            AnimatedVisibility(
+                visible = !hideBottomNav,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding(),
+            ) {
+                LiquidGlassFloatingNavBar(
+                    items = HubNavTab.entries.map { tab ->
+                        LiquidNavItem(
+                            id = tab.name,
+                            label = tab.label,
+                            icon = hubTabIcon(tab),
+                        )
+                    },
+                    selectedId = activeTab.name,
+                    onSelect = { id ->
+                        val target = HubNavTab.entries.firstOrNull { it.name == id } ?: return@LiquidGlassFloatingNavBar
+                        if (target == HubNavTab.PRO_AI && aiViewModel == null) {
+                            onOpenAiBuilder()
+                        } else {
+                            activeTab = target
+                        }
+                    },
+                    modifier = Modifier.testTag("home_floating_nav_bar"),
+                )
+            }
+        }
+    }
+
+    // Ready-Made Templates Gallery Sheet (accessible from Home shortcuts or Projects tab)
+    if (showTemplatesSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTemplatesSheet = false },
+            containerColor = LiquidGlassFillHeavy,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            LiquidGlassSheetTopRim()
+            Box(modifier = Modifier.fillMaxWidth().height(540.dp)) {
+                HomeTemplatesTab(
+                    onCreateBlank = {
+                        showTemplatesSheet = false
+                        showBlankProjectDialog = true
+                    },
+                    onSelectTemplate = { tmpl ->
+                        showTemplatesSheet = false
+                        showTemplateDialog = tmpl
+                    },
+                    onOpenProAi = {
+                        showTemplatesSheet = false
+                        if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                    },
+                )
             }
         }
     }
@@ -436,7 +594,7 @@ fun ProjectsHubScreen(
                     isHighlighted = true,
                     onClick = {
                         showCreateSheet = false
-                        onOpenAiBuilder()
+                        if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
                     },
                 ) {
                     Row(
@@ -456,12 +614,12 @@ fun ProjectsHubScreen(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.SmartToy, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(20.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("إنشاء مشروع تلقائياً بالذكاء الاصطناعي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = IdeTextPrimary)
+                            Text("إنشاء مشروع تلقائياً بواسطة ProAi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = IdeTextPrimary)
                             Text(
-                                "اطلب أي مشروع PHP وسيولّد الروبوت جميع ملفاته لتنسخه أو تشغّله مباشرة",
+                                "اطلب أي مشروع PHP وسيولّد ProAi جميع ملفاته لتشغيلها أو تعديلها مباشرة",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = IdeTextSecondary,
                             )
@@ -744,77 +902,200 @@ fun ProjectsHubScreen(
     }
 }
 
+/**
+ * World-class centered App Logo header at the top of the Main Home Screen.
+ */
 @Composable
-private fun WorkspaceCommandDeck(
+private fun HomeLogoTopHeader(
+    activeTab: HubNavTab,
+    serverState: ServerRuntimeState,
+    onOpenRemoteServers: () -> Unit,
+    onQuickCreate: () -> Unit,
+) {
+    val isRunning = serverState is ServerRuntimeState.Running
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("home_centered_logo_header"),
+    ) {
+        // Left-side subtle VPS button
+        LiquidGlassIconButton(
+            onClick = onOpenRemoteServers,
+            size = 40.dp,
+            cornerRadius = 14.dp,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .testTag("remote_servers_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Default.CloudQueue,
+                contentDescription = "الخوادم الخارجية VPS",
+                tint = LiquidRimCyan,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        // Centered Brand Logo + Title + Live Engine Badge
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    listOf(
+                                        LiquidRimCyan.copy(alpha = 0.30f),
+                                        LiquidRimViolet.copy(alpha = 0.14f),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                                radius = size.minDimension * 0.85f,
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_professional_logo_1795741943095),
+                        contentDescription = "شعار تطبيق professional",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .border(1.3.dp, liquidRimBrush(0.92f), RoundedCornerShape(13.dp)),
+                    )
+                }
+                Column(horizontalAlignment = Alignment.Start) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = "professional",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp,
+                                brush = Brush.horizontalGradient(
+                                    listOf(IdeTextPrimary, LiquidRimCyan, Color(0xFFC4B5FD)),
+                                ),
+                            ),
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isRunning) ServerEmerald else LiquidRimCyan),
+                        )
+                        Text(
+                            text = if (activeTab == HubNavTab.HOME) {
+                                if (isRunning && serverState is ServerRuntimeState.Running) {
+                                    "خادم نشط :${serverState.port}"
+                                } else {
+                                    "PHP 8.3 • SQLite • ProAi"
+                                }
+                            } else {
+                                activeTab.label
+                            },
+                            fontSize = 10.sp,
+                            color = if (isRunning) ServerEmerald else IdeTextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Right-side Quick Create (+) Button
+        LiquidGlassIconButton(
+            onClick = onQuickCreate,
+            size = 40.dp,
+            cornerRadius = 14.dp,
+            isActive = true,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .testTag("add_project_fab"),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = "إنشاء مشروع جديد",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Centered Interactive Shortcuts Hub in the middle of the Main Home Screen.
+ */
+@Composable
+private fun CenteredShortcutsHubCard(
     serverState: ServerRuntimeState,
     projectCount: Int,
     onCreateBlank: () -> Unit,
-    onNewTemplate: () -> Unit,
+    onOpenProjects: () -> Unit,
+    onOpenProAi: () -> Unit,
+    onOpenTemplates: () -> Unit,
     onImportFolder: () -> Unit,
     onImportZip: () -> Unit,
+    onOpenBackup: () -> Unit,
+    onOpenRemoteServers: () -> Unit,
 ) {
     val isRunning = serverState is ServerRuntimeState.Running
     LiquidGlassCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_centered_shortcuts_deck"),
         cornerRadius = 28.dp,
         isHighlighted = isRunning,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(if (isRunning) ServerEmerald else LiquidRimCyan),
-                    )
-                    Column {
-                        Text(
-                            text = if (isRunning) "الخادم المحلي نشط" else "محرك التطوير جاهز",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = IdeTextPrimary,
-                        )
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text(
-                                text = if (isRunning && serverState is ServerRuntimeState.Running) {
-                                    serverState.baseUrl
-                                } else {
-                                    "PHP 8.3 • HTML5 • CSS3 • ES6 • SQLite PDO"
-                                },
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
-                                color = if (isRunning) ServerEmerald else IdeTextSecondary,
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = "الاختصارات السريعة",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = IdeTextPrimary,
+                )
                 Surface(
-                    color = LiquidGlassFillClear,
+                    onClick = onOpenProjects,
+                    color = LiquidRimCyan.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(100.dp),
-                    border = BorderStroke(1.dp, Color(0x389FB2D9)),
+                    border = BorderStroke(1.dp, LiquidRimCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("home_open_projects_pill"),
                 ) {
                     Text(
-                        text = "$projectCount مشروع",
+                        text = "$projectCount مشروع ▸",
                         style = MaterialTheme.typography.labelSmall,
-                        color = IdeTextSecondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        fontWeight = FontWeight.Bold,
+                        color = LiquidRimCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
 
+            // Primary Hero CTA
             LiquidGlassPrimaryButton(
                 onClick = onCreateBlank,
                 cornerRadius = 18.dp,
@@ -827,30 +1108,58 @@ private fun WorkspaceCommandDeck(
                 Text("إنشاء مشروع فارغ من الصفر", color = Color.White, fontWeight = FontWeight.Bold)
             }
 
+            // 2x3 Interactive Shortcut Grid centered neatly in the Home Screen
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                CompactActionTile(
-                    icon = Icons.Default.NoteAdd,
-                    label = "قالب جاهز",
-                    tint = LiquidRimCyan,
-                    onClick = onNewTemplate,
+                ShortcutGridTile(
+                    icon = Icons.Default.AutoAwesome,
+                    label = "ProAi",
+                    accent = LiquidRimCyan,
+                    onClick = onOpenProAi,
+                    modifier = Modifier.weight(1f).testTag("open_ai_builder_btn"),
+                )
+                ShortcutGridTile(
+                    icon = Icons.Default.DashboardCustomize,
+                    label = "القوالب",
+                    accent = LiquidRimViolet,
+                    onClick = onOpenTemplates,
                     modifier = Modifier.weight(1f).testTag("hero_new_template_btn"),
                 )
-                CompactActionTile(
+                ShortcutGridTile(
+                    icon = Icons.Default.Backup,
+                    label = "النسخ",
+                    accent = ServerEmerald,
+                    onClick = onOpenBackup,
+                    modifier = Modifier.weight(1f).testTag("hero_open_backup_btn"),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ShortcutGridTile(
                     icon = Icons.Default.FolderOpen,
                     label = "مجلد",
-                    tint = LiquidRimViolet,
+                    accent = Color(0xFFF59E0B),
                     onClick = onImportFolder,
                     modifier = Modifier.weight(1f).testTag("hero_import_folder_btn"),
                 )
-                CompactActionTile(
+                ShortcutGridTile(
                     icon = Icons.Default.Archive,
                     label = "ملف ZIP",
-                    tint = ServerEmerald,
+                    accent = LiquidRimBlue,
                     onClick = onImportZip,
                     modifier = Modifier.weight(1f).testTag("hero_import_zip_btn"),
+                )
+                ShortcutGridTile(
+                    icon = Icons.Default.CloudQueue,
+                    label = "VPS",
+                    accent = Color(0xFFEC4899),
+                    onClick = onOpenRemoteServers,
+                    modifier = Modifier.weight(1f).testTag("hero_open_vps_btn"),
                 )
             }
         }
@@ -858,16 +1167,61 @@ private fun WorkspaceCommandDeck(
 }
 
 @Composable
-private fun AiBuilderPromoCard(
-    onOpenAiBuilder: () -> Unit,
+private fun ShortcutGridTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LiquidGlassCard(
+        cornerRadius = 18.dp,
+        fillColor = LiquidGlassFillClear,
+        rimAlpha = 0.52f,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 11.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(0.9.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(18.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = IdeTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProAiHomeBannerCard(
+    onOpenProAi: () -> Unit,
 ) {
     LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("hub_ai_builder_card"),
-        cornerRadius = 28.dp,
-        rimAlpha = 0.78f,
-        onClick = onOpenAiBuilder,
+        cornerRadius = 26.dp,
+        rimAlpha = 0.82f,
+        isHighlighted = true,
+        onClick = onOpenProAi,
     ) {
         Row(
             modifier = Modifier
@@ -883,16 +1237,16 @@ private fun AiBuilderPromoCard(
                         cornerRadius = 16.dp,
                         fillColor = LiquidGlassFillDense,
                         rimWidth = 1.2.dp,
-                        rimAlpha = 0.9f,
+                        rimAlpha = 0.92f,
                         elevation = 8.dp,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Default.SmartToy,
-                    contentDescription = "روبوت بناء مشاريع PHP",
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "مساعد ProAi الذكي",
                     tint = LiquidRimCyan,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(23.dp),
                 )
             }
             Column(
@@ -903,20 +1257,24 @@ private fun AiBuilderPromoCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "روبوت بناء مشاريع PHP",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = IdeTextPrimary,
-                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = "ProAi",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                brush = Brush.horizontalGradient(listOf(LiquidRimCyan, LiquidRimViolet)),
+                            ),
+                        )
+                    }
                     Surface(
                         color = LiquidRimCyan.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(100.dp),
                         border = BorderStroke(1.dp, LiquidRimCyan.copy(alpha = 0.45f)),
                     ) {
                         Text(
-                            text = "Gemini 3.5",
-                            fontFamily = JetBrainsMonoFamily,
+                            text = "المساعد الذكي",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = LiquidRimCyan,
@@ -925,38 +1283,12 @@ private fun AiBuilderPromoCard(
                     }
                 }
                 Text(
-                    text = "اطلب أي مشروع PHP وسيبنيه الروبوت لحظياً مع إمكانية النسخ أو التشغيل الفوري في بيئة PHP.",
+                    text = "اطلب أي مشروع PHP وسيبنيه ProAi لحظياً بملفات كاملة جاهزة للتشغيل الفوري.",
                     style = MaterialTheme.typography.bodySmall,
                     color = IdeTextSecondary,
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun CompactActionTile(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LiquidGlassSecondaryButton(
-        onClick = onClick,
-        cornerRadius = 16.dp,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-        modifier = modifier,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = IdeTextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -996,7 +1328,7 @@ private fun EmptyProjectsCard(
                 Text("بدء مشروع فارغ من الصفر", color = LiquidRimCyan, fontWeight = FontWeight.Bold)
             }
             HorizontalDivider(color = IdeOutline)
-            StarterTemplate.entries.forEach { template ->
+            StarterTemplate.entries.take(3).forEach { template ->
                 LiquidGlassCard(
                     cornerRadius = 20.dp,
                     rimAlpha = 0.42f,
@@ -1153,20 +1485,20 @@ private fun ProjectCard(
                 LiquidGlassSecondaryButton(
                     onClick = onRun,
                     cornerRadius = 16.dp,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(0.82f),
                 ) {
                     Icon(
                         Icons.Default.PlayArrow,
                         contentDescription = null,
                         tint = if (isRunning) ServerEmerald else LiquidRimCyan,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(17.dp),
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        text = if (isRunning) "معاينة حية" else "تشغيل",
+                        text = if (isRunning) "معاينة" else "تشغيل",
                         color = if (isRunning) ServerEmerald else LiquidRimCyan,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }

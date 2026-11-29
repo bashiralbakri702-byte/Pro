@@ -84,16 +84,23 @@ object PhpSyntaxHighlighter {
             highlightCache[key]?.let { return it }
         }
 
-        val result = buildHighlightedAnnotatedString(
-            code = code,
-            language = language,
-            searchQuery = searchQuery,
-            activeMatchRange = activeMatchRange,
-            theme = theme,
-            bracketColorizerEnabled = bracketColorizerEnabled,
-            activeBracketPair = activeBracketPair,
-            syntaxHighlightingEnabled = syntaxHighlightingEnabled,
-        )
+        val result = runCatching {
+            buildHighlightedAnnotatedString(
+                code = code,
+                language = language,
+                searchQuery = searchQuery,
+                activeMatchRange = activeMatchRange,
+                theme = theme,
+                bracketColorizerEnabled = bracketColorizerEnabled,
+                activeBracketPair = activeBracketPair,
+                syntaxHighlightingEnabled = syntaxHighlightingEnabled,
+            )
+        }.getOrElse {
+            buildAnnotatedString {
+                append(code)
+                addStyle(SpanStyle(color = theme.textPrimary), 0, code.length)
+            }
+        }
 
         synchronized(highlightCache) {
             highlightCache[key] = result

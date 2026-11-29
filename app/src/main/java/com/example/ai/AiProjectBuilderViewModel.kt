@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -19,6 +20,7 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
@@ -115,6 +118,7 @@ data class AiChatMessage(
     val didFallback: Boolean = false,
     val turnIntent: AiTurnIntent? = null,
     val suggestedBuildPrompt: String? = null,
+    val attachmentsSummary: List<String> = emptyList(),
 )
 
 data class AiBuilderUiState(
@@ -128,7 +132,17 @@ data class AiBuilderUiState(
     val health: ConnectionHealthState = ConnectionHealthState(),
     val errorMessage: String? = null,
     val lastFailedPrompt: String? = null,
-)
+    val pendingAttachments: List<ProAiAttachment> = emptyList(),
+    val isProcessingAttachment: Boolean = false,
+    val codeContext: ProAiCodeContext? = null,
+    val includeCodeContext: Boolean = true,
+) {
+    val smartSuggestions: List<ProAiSmartSuggestion>
+        get() = ProAiContextSuggestionEngine.buildSuggestions(codeContext)
+
+    val structuredErrors: List<ProAiStructuredErrorItem>
+        get() = ProAiContextSuggestionEngine.buildStructuredErrors(codeContext, errorMessage)
+}
 
 object AiProjectClipboardFormatter {
 
@@ -522,6 +536,62 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         sendMessage(prompt)
     }
 
+    fun updateCodeContext(context: ProAiCodeContext?) {
+        _uiState.update { state ->
+            if (state.codeContext == context) state else state.copy(codeContext = context)
+        }
+    }
+
+    fun toggleIncludeCodeContext() {
+        _uiState.update { it.copy(includeCodeContext = !it.includeCodeContext) }
+    }
+
+    fun attachFileFromUri(
+        uri: Uri,
+        kindHint: ProAiAttachmentKind? = null,
+        onResult: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessingAttachment = true) }
+            val result = withContext(Dispatchers.IO) {
+                ProAiAttachmentProcessor.loadFromUri(getApplication(), uri, kindHint)
+            }
+            result.onSuccess { attachment ->
+                _uiState.update { state ->
+                    state.copy(
+                        pendingAttachments = (state.pendingAttachments + attachment).takeLast(5),
+                        isProcessingAttachment = false,
+                    )
+                }
+                onResult?.invoke("تم إرفاق ${attachment.displayName}")
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        isProcessingAttachment = false,
+                        errorMessage = err.localizedMessage ?: "تعذر قراءة الملف المرفق.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun removePendingAttachment(attachmentId: String) {
+        _uiState.update { state ->
+            state.copy(pendingAttachments = state.pendingAttachments.filterNot { it.id == attachmentId })
+        }
+    }
+
+    fun clearPendingAttachments() {
+        _uiState.update { it.copy(pendingAttachments = emptyList()) }
+    }
+
+    fun sendFixForError(errorItem: ProAiStructuredErrorItem) {
+        val fixPrompt = errorItem.quickFixPrompt ?: return
+        if (_uiState.value.isGenerating) return
+        selectMode(AiChatMode.QUICK_CHAT)
+        sendMessage(fixPrompt)
+    }
+
     fun confirmBuildProject(ideaPrompt: String) {
         val cleanIdea = ideaPrompt.trim()
         if (cleanIdea.isEmpty() || _uiState.value.isGenerating) return
@@ -532,8 +602,16 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun sendMessage(rawPrompt: String, forceProjectBuild: Boolean = false) {
-        val prompt = rawPrompt.trim()
-        if (prompt.isEmpty() || _uiState.value.isGenerating) return
+        val currentState = _uiState.value
+        val attachmentsSnapshot = currentState.pendingAttachments
+        val prompt = rawPrompt.trim().ifEmpty {
+            if (attachmentsSnapshot.isNotEmpty()) {
+                "حلّل الملفات والوسائط المرفقة وساعدني في فهمها أو تحويلها لمشروع PHP احترافي."
+            } else {
+                ""
+            }
+        }
+        if (prompt.isEmpty() || currentState.isGenerating) return
 
         if (!isNetworkAvailable()) {
             _uiState.update {
@@ -549,7 +627,6 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
             return
         }
 
-        val currentState = _uiState.value
         val mode = currentState.mode
         val hasExistingProject = currentState.messages.any { it.generatedProject != null }
         val classification = AiIntentClassifier.classify(
@@ -562,7 +639,15 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         val sessionId = currentState.activeSessionId ?: UUID.randomUUID().toString()
         val sessionTitle = currentState.activeSessionTitle ?: prompt.take(48)
 
-        val userMsg = AiChatMessage(role = ChatRole.USER, text = prompt)
+        val attachmentLabels = attachmentsSnapshot.map { att ->
+            if (att.mediaSummary.isNotBlank()) "${att.displayName} (${att.mediaSummary})" else att.displayName
+        }
+
+        val userMsg = AiChatMessage(
+            role = ChatRole.USER,
+            text = prompt,
+            attachmentsSummary = attachmentLabels,
+        )
         val assistantMsgId = UUID.randomUUID().toString()
         val assistantPlaceholder = AiChatMessage(
             id = assistantMsgId,
@@ -575,10 +660,12 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         )
 
         val liveStatusLabel = when (classification.intent) {
-            AiTurnIntent.CHAT -> "جارٍ الرد عبر ${currentState.modelTier.badgeLabel}..."
+            AiTurnIntent.CHAT -> "جارٍ التحليل والرد عبر ${currentState.modelTier.badgeLabel}..."
             AiTurnIntent.NEW_PROJECT_BUILD -> "جارٍ بناء المشروع عبر ${currentState.modelTier.badgeLabel}..."
             AiTurnIntent.PROJECT_EDIT -> "جارٍ تعديل المشروع عبر ${currentState.modelTier.badgeLabel}..."
         }
+
+        val codeContextSnapshot = if (currentState.includeCodeContext) currentState.codeContext else null
 
         _uiState.update {
             it.copy(
@@ -589,6 +676,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 statusBannerText = liveStatusLabel,
                 errorMessage = null,
                 lastFailedPrompt = null,
+                pendingAttachments = emptyList(),
             )
         }
 
@@ -602,6 +690,8 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 classification = classification,
                 initialTier = currentState.modelTier,
                 prompt = prompt,
+                attachments = attachmentsSnapshot,
+                codeContext = codeContextSnapshot,
                 userMsgId = userMsg.id,
                 assistantMsgId = assistantMsgId,
             )
@@ -615,6 +705,8 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         classification: IntentClassification,
         initialTier: AiModelTier,
         prompt: String,
+        attachments: List<ProAiAttachment>,
+        codeContext: ProAiCodeContext?,
         userMsgId: String,
         assistantMsgId: String,
     ) {
@@ -644,9 +736,56 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 )
                 val firstTokenTimeoutMs = if (attempt == 1) FIRST_TOKEN_FALLBACK_MS else INFERENCE_IDLE_TIMEOUT_MS
 
+                val multimodalTurn = content("user") {
+                    attachments.forEach { att ->
+                        when (att.kind) {
+                            ProAiAttachmentKind.IMAGE -> {
+                                att.imageBitmap?.let { bmp -> image(bmp) }
+                                text("[Attached Image: ${att.displayName} (${att.mediaSummary})]")
+                            }
+                            ProAiAttachmentKind.VIDEO -> {
+                                val bytes = att.inlineBytes
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    inlineData(bytes, att.mimeType.ifBlank { "video/mp4" })
+                                } else {
+                                    att.imageBitmap?.let { bmp -> image(bmp) }
+                                }
+                                text("[Attached Video: ${att.displayName} (${att.mediaSummary})]")
+                            }
+                            ProAiAttachmentKind.ZIP, ProAiAttachmentKind.TEXT_CODE -> {
+                                val body = att.extractedText.orEmpty()
+                                if (body.isNotBlank()) {
+                                    text("[Attached ${att.kind.label}: ${att.displayName}]\n$body")
+                                }
+                            }
+                        }
+                    }
+
+                    if (codeContext != null && !codeContext.activeFilePath.isNullOrBlank()) {
+                        val contextSnippet = buildString {
+                            appendLine("[Current IDE Workspace Context]")
+                            appendLine("Project: ${codeContext.projectName}")
+                            appendLine("Active File: ${codeContext.activeFilePath}")
+                            if (codeContext.diagnostics.isNotEmpty()) {
+                                appendLine("Active Diagnostics:")
+                                codeContext.diagnostics.take(6).forEach { d ->
+                                    appendLine("- Line ${d.line} [${d.severity}]: ${d.message}")
+                                }
+                            }
+                            if (codeContext.activeFileContent.isNotBlank()) {
+                                appendLine("Code Snapshot:")
+                                appendLine(codeContext.activeFileContent.take(4500))
+                            }
+                        }
+                        text(contextSnippet)
+                    }
+
+                    text(effectivePrompt)
+                }
+
                 withTimeout(TOTAL_GENERATION_TIMEOUT_MS) {
                     coroutineScope {
-                        val channel = chat.sendMessageStream(effectivePrompt).produceIn(this)
+                        val channel = chat.sendMessageStream(multimodalTurn).produceIn(this)
                         while (true) {
                             val chunkTimeout = if (firstTokenMs == null) firstTokenTimeoutMs else INFERENCE_IDLE_TIMEOUT_MS
                             val result = withTimeout(chunkTimeout) {

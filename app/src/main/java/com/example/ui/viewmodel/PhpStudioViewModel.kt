@@ -5,9 +5,14 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiQuickFixUiState
+import com.example.ai.EditorAiQuickFixService
 import com.example.data.local.AppDatabase
 import com.example.data.local.BlankProjectStarter
 import com.example.data.local.ExecutionLogEntity
+import com.example.data.local.FileHistorySnapshot
+import com.example.data.local.FullBackupArchiveManager
+import com.example.data.local.LocalHistoryAndBookmarksStore
 import com.example.data.local.PhpProjectEntity
 import com.example.data.local.ProjectFileNode
 import com.example.data.local.ProjectRunMode
@@ -19,6 +24,8 @@ import com.example.data.local.StarterTemplate
 import com.example.data.repository.PhpStudioRepository
 import com.example.data.repository.RemoteProbeResult
 import com.example.php.engine.LocalPhpHttpServer
+import com.example.php.engine.PhpHttpRequest
+import com.example.php.engine.PhpInterpreter
 import com.example.php.engine.ServerRuntimeState
 import com.example.ui.editor.CodeEditorConfig
 import com.example.ui.editor.CodeIntelligenceEngine
@@ -29,9 +36,17 @@ import com.example.ui.editor.EditorDiagnostic
 import com.example.ui.editor.EditorExtensionId
 import com.example.ui.editor.EditorPreferencesStore
 import com.example.ui.editor.MultiLanguageLinter
+import com.example.ui.screens.QuickReplExecutionResult
+import com.example.ui.sqlite.PdoQueryTemplate
+import com.example.ui.sqlite.SqliteColumnInfo
+import com.example.ui.sqlite.SqliteDatabaseSummary
 import com.example.ui.sqlite.SqliteInspectorHelper
+import com.example.ui.sqlite.SqliteQueryHistoryEntry
+import com.example.ui.sqlite.SqliteQueryHistoryStore
 import com.example.ui.sqlite.SqliteQueryResult
+import com.example.ui.sqlite.SqliteStarterPreset
 import com.example.ui.sqlite.SqliteTableInfo
+import com.example.ui.sqlite.SqliteTablePage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -44,8 +59,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 enum class WorkspaceTab(val label: String) {
     EDITOR("المحرر"),
@@ -70,6 +88,13 @@ data class FileClipboardItem(
     val op: FileClipboardOp,
 )
 
+sealed interface AutoSaveStatus {
+    data object Idle : AutoSaveStatus
+    data object Saving : AutoSaveStatus
+    data class Saved(val timestampMillis: Long) : AutoSaveStatus
+    data class Error(val message: String) : AutoSaveStatus
+}
+
 data class WorkspaceUiState(
     val project: PhpProjectEntity? = null,
     val activeTab: WorkspaceTab = WorkspaceTab.EDITOR,
@@ -79,6 +104,12 @@ data class WorkspaceUiState(
     val activeFilePath: String? = null,
     val editorText: String = "",
     val isDirty: Boolean = false,
+    val autoSaveStatus: AutoSaveStatus = AutoSaveStatus.Idle,
+    val isZenMode: Boolean = false,
+    val bookmarkedLines: Set<Int> = emptySet(),
+    val historySnapshots: List<FileHistorySnapshot> = emptyList(),
+    val aiQuickFixState: AiQuickFixUiState = AiQuickFixUiState.Idle,
+    val quickReplResult: QuickReplExecutionResult = QuickReplExecutionResult(),
     val undoStack: List<String> = emptyList(),
     val redoStack: List<String> = emptyList(),
     val collapsedFolders: Set<String> = emptySet(),
@@ -94,8 +125,12 @@ data class WorkspaceUiState(
     val previewReloadNonce: Int = 0,
     val sqliteFiles: List<String> = emptyList(),
     val selectedSqliteFile: String? = null,
+    val sqliteDbSummary: SqliteDatabaseSummary? = null,
     val sqliteTables: List<SqliteTableInfo> = emptyList(),
     val selectedSqliteTable: String? = null,
+    val sqliteTablePage: SqliteTablePage? = null,
+    val sqliteBrowserLoading: Boolean = false,
+    val sqliteQueryHistory: List<SqliteQueryHistoryEntry> = emptyList(),
     val sqlInput: String = "",
     val pdoCodeInput: String = "",
     val sqlResult: SqliteQueryResult? = null,
@@ -105,9 +140,16 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val db = AppDatabase.getInstance(application)
     val storage = ProjectStorageManager(application)
+    val metaStore = LocalHistoryAndBookmarksStore(application)
+    val sqliteHistoryStore = SqliteQueryHistoryStore(application)
+    private val backupArchiveManager = FullBackupArchiveManager(application, storage, metaStore)
+    private val aiQuickFixService = EditorAiQuickFixService()
     private val editorPrefs = EditorPreferencesStore(application)
     private val repository = PhpStudioRepository(db, storage)
     private val httpServer = LocalPhpHttpServer()
+    private val autoSaveMutex = Mutex()
+    private var autoSaveJob: Job? = null
+    private var aiQuickFixJob: Job? = null
 
     val projects: StateFlow<List<PhpProjectEntity>> = repository.allProjects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -236,7 +278,7 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val running = serverState.value
             if (running is ServerRuntimeState.Running && running.projectId == project.id) {
-                httpServer.stop()
+                withContext(Dispatchers.IO) { httpServer.stop() }
             }
             repository.deleteProject(project)
             _toastEvents.tryEmit("تم حذف المشروع '${project.name}'")
@@ -289,6 +331,12 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             }
             val initialText = firstFile?.let { initialBuffers[it]?.content } ?: ""
 
+            val initialBookmarks = if (firstFile != null) {
+                metaStore.loadBookmarks(loaded.id, firstFile)
+            } else {
+                emptySet()
+            }
+
             _workspace.value = WorkspaceUiState(
                 project = loaded,
                 activeTab = initialTab,
@@ -298,9 +346,16 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 activeFilePath = firstFile,
                 editorText = initialText,
                 isDirty = false,
+                autoSaveStatus = AutoSaveStatus.Saved(System.currentTimeMillis()),
+                bookmarkedLines = initialBookmarks,
                 editorConfig = editorPrefs.loadConfig(),
             )
 
+            if (firstFile != null) {
+                viewModelScope.launch {
+                    metaStore.recordSnapshot(loaded.id, firstFile, initialText, label = "بداية الجلسة", force = false)
+                }
+            }
             scheduleCodeAnalysis(immediate = true)
             refreshSqliteFiles()
 
@@ -331,8 +386,30 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectTab(tab: WorkspaceTab) {
         _workspace.update { it.copy(activeTab = tab) }
-        if (tab == WorkspaceTab.DATABASE) {
-            refreshSqliteFiles()
+        when (tab) {
+            WorkspaceTab.DATABASE -> refreshSqliteFiles()
+            WorkspaceTab.PREVIEW -> {
+                val state = _workspace.value
+                val project = state.project ?: return
+                viewModelScope.launch {
+                    saveAllOpenFilesSuspend(showToast = false)
+                    if (project.runMode == ProjectRunMode.LOCAL_ENGINE.name) {
+                        val running = serverState.value
+                        if (running !is ServerRuntimeState.Running || running.projectId != project.id) {
+                            startLocalServer(project)
+                        } else {
+                            val targetUrl = "${running.baseUrl}/${project.entryFile}"
+                            _workspace.update {
+                                it.copy(
+                                    previewUrl = it.previewUrl.ifBlank { targetUrl },
+                                    previewReloadNonce = it.previewReloadNonce + 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -370,7 +447,15 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 redoStack = targetBuffer.redoStack,
                 targetScrollLine = jumpToLine,
                 activeTab = WorkspaceTab.EDITOR,
+                bookmarkedLines = emptySet(),
             )
+        }
+        viewModelScope.launch {
+            val bms = metaStore.loadBookmarks(project.id, relativePath)
+            metaStore.recordSnapshot(project.id, relativePath, targetBuffer.content, label = "فتح الملف", force = false)
+            if (_workspace.value.activeFilePath == relativePath) {
+                _workspace.update { it.copy(bookmarkedLines = bms) }
+            }
         }
         scheduleCodeAnalysis(immediate = true)
     }
@@ -451,24 +536,24 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun closeAllTabs() {
         val state = _workspace.value
-        val project = state.project ?: return
-        if (state.openTabs.isEmpty()) return
-        // Auto-save any dirty open files before closing all tabs
-        saveAllOpenFiles(showToast = false)
-        _workspace.update {
-            it.copy(
-                openTabs = emptyList(),
-                tabBuffers = emptyMap(),
-                activeFilePath = null,
-                editorText = "",
-                isDirty = false,
-                undoStack = emptyList(),
-                redoStack = emptyList(),
-                diagnostics = emptyList(),
-                documentSymbols = emptyList(),
-            )
+        if (state.project == null || state.openTabs.isEmpty()) return
+        viewModelScope.launch {
+            saveAllOpenFilesSuspend(showToast = false)
+            _workspace.update {
+                it.copy(
+                    openTabs = emptyList(),
+                    tabBuffers = emptyMap(),
+                    activeFilePath = null,
+                    editorText = "",
+                    isDirty = false,
+                    undoStack = emptyList(),
+                    redoStack = emptyList(),
+                    diagnostics = emptyList(),
+                    documentSymbols = emptyList(),
+                )
+            }
+            _toastEvents.tryEmit("تم حفظ وإغلاق جميع التبويبات")
         }
-        _toastEvents.tryEmit("تم حفظ وإغلاق جميع التبويبات")
     }
 
     fun clearTargetScrollLine() {
@@ -497,11 +582,13 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 editorText = newText,
                 isDirty = true,
+                autoSaveStatus = AutoSaveStatus.Saving,
                 undoStack = newUndo,
                 redoStack = emptyList(),
                 tabBuffers = nextBuffers,
             )
         }
+        triggerImmediateAutoSave(path, newText)
         scheduleCodeAnalysis(immediate = false)
     }
 
@@ -520,11 +607,13 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 editorText = prev,
                 isDirty = true,
+                autoSaveStatus = AutoSaveStatus.Saving,
                 undoStack = newUndo,
                 redoStack = newRedo,
                 tabBuffers = nextBuffers,
             )
         }
+        triggerImmediateAutoSave(path, prev)
         scheduleCodeAnalysis(immediate = true)
     }
 
@@ -543,12 +632,88 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 editorText = next,
                 isDirty = true,
+                autoSaveStatus = AutoSaveStatus.Saving,
                 undoStack = newUndo,
                 redoStack = newRedo,
                 tabBuffers = nextBuffers,
             )
         }
+        triggerImmediateAutoSave(path, next)
         scheduleCodeAnalysis(immediate = true)
+    }
+
+    /**
+     * Immediate background auto-save on every edit with mutex serialization so rapid keystrokes
+     * never race on disk and never block the main UI thread.
+     */
+    private fun triggerImmediateAutoSave(relativePath: String?, contentSnapshot: String) {
+        val project = _workspace.value.project ?: return
+        val path = relativePath ?: return
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            val savedOk = autoSaveMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    storage.writeFileText(project.rootPath, path, contentSnapshot)
+                }
+            }
+            if (savedOk) {
+                metaStore.recordSnapshot(project.id, path, contentSnapshot, label = "حفظ تلقائي", force = false)
+                _workspace.update { cur ->
+                    val latestMatches = cur.activeFilePath == path && cur.editorText == contentSnapshot
+                    val updatedBuffers = cur.tabBuffers.toMutableMap()
+                    updatedBuffers[path]?.let { buf ->
+                        if (buf.content == contentSnapshot) {
+                            updatedBuffers[path] = buf.copy(isDirty = false)
+                        }
+                    }
+                    cur.copy(
+                        isDirty = if (latestMatches) false else cur.isDirty,
+                        tabBuffers = updatedBuffers,
+                        autoSaveStatus = if (latestMatches) AutoSaveStatus.Saved(System.currentTimeMillis()) else cur.autoSaveStatus,
+                    )
+                }
+            } else {
+                _workspace.update { it.copy(autoSaveStatus = AutoSaveStatus.Error("تعذر الحفظ التلقائي")) }
+            }
+        }
+    }
+
+    /**
+     * Flushes all open buffers immediately to disk (invoked on lifecycle ON_PAUSE / ON_STOP
+     * so no work is ever lost if Android kills or closes the app).
+     */
+    fun flushAutoSaveNow() {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val toWrite = linkedMapOf<String, String>()
+        state.activeFilePath?.let { path ->
+            if (state.isDirty) toWrite[path] = state.editorText
+        }
+        state.tabBuffers.forEach { (path, buf) ->
+            if (buf.isDirty && path !in toWrite) toWrite[path] = buf.content
+        }
+        if (toWrite.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            autoSaveMutex.withLock {
+                toWrite.forEach { (path, content) ->
+                    storage.writeFileText(project.rootPath, path, content)
+                    metaStore.recordSnapshot(project.id, path, content, label = "حفظ عند الإغلاق", force = false)
+                }
+            }
+            _workspace.update { cur ->
+                val cleanBuffers = cur.tabBuffers.mapValues { (path, buf) ->
+                    if (path in toWrite && buf.content == toWrite[path]) buf.copy(isDirty = false) else buf
+                }
+                val activeClean = cur.activeFilePath != null &&
+                    cur.activeFilePath in toWrite &&
+                    cur.editorText == toWrite[cur.activeFilePath]
+                cur.copy(
+                    isDirty = if (activeClean) false else cur.isDirty,
+                    tabBuffers = cleanBuffers,
+                    autoSaveStatus = AutoSaveStatus.Saved(System.currentTimeMillis()),
+                )
+            }
+        }
     }
 
     fun formatActiveFile() {
@@ -620,24 +785,33 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun saveAllOpenFiles(showToast: Boolean = true) {
+        viewModelScope.launch {
+            saveAllOpenFilesSuspend(showToast = showToast)
+        }
+    }
+
+    private suspend fun saveAllOpenFilesSuspend(showToast: Boolean) {
         val state = _workspace.value
         val project = state.project ?: return
-        var savedCount = 0
-        val updatedBuffers = state.tabBuffers.toMutableMap()
+        val (savedCount, updatedBuffers) = withContext(Dispatchers.IO) {
+            var count = 0
+            val buffers = state.tabBuffers.toMutableMap()
 
-        state.activeFilePath?.let { path ->
-            if (state.isDirty && storage.writeFileText(project.rootPath, path, state.editorText)) {
-                updatedBuffers[path] = EditorTabBuffer(path, state.editorText, false, state.undoStack, state.redoStack)
-                savedCount++
-            }
-        }
-        state.tabBuffers.forEach { (path, buf) ->
-            if (path != state.activeFilePath && buf.isDirty) {
-                if (storage.writeFileText(project.rootPath, path, buf.content)) {
-                    updatedBuffers[path] = buf.copy(isDirty = false)
-                    savedCount++
+            state.activeFilePath?.let { path ->
+                if (state.isDirty && storage.writeFileText(project.rootPath, path, state.editorText)) {
+                    buffers[path] = EditorTabBuffer(path, state.editorText, false, state.undoStack, state.redoStack)
+                    count++
                 }
             }
+            state.tabBuffers.forEach { (path, buf) ->
+                if (path != state.activeFilePath && buf.isDirty) {
+                    if (storage.writeFileText(project.rootPath, path, buf.content)) {
+                        buffers[path] = buf.copy(isDirty = false)
+                        count++
+                    }
+                }
+            }
+            count to buffers
         }
         _workspace.update { it.copy(isDirty = false, tabBuffers = updatedBuffers) }
         if (showToast) {
@@ -646,10 +820,9 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun saveAndRun() {
-        saveAllOpenFiles(showToast = false)
-        val state = _workspace.value
-        val project = state.project ?: return
+        val project = _workspace.value.project ?: return
         viewModelScope.launch {
+            saveAllOpenFilesSuspend(showToast = false)
             repository.touchLastRun(project)
             if (project.runMode == ProjectRunMode.LOCAL_ENGINE.name) {
                 val running = serverState.value
@@ -686,28 +859,34 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleServerRunning() {
         val project = _workspace.value.project ?: return
-        val cur = serverState.value
-        if (cur is ServerRuntimeState.Running && cur.projectId == project.id) {
-            httpServer.stop()
-            _toastEvents.tryEmit("تم إيقاف الخادم المحلي")
-        } else {
-            startLocalServer(project)
+        viewModelScope.launch {
+            val cur = serverState.value
+            if (cur is ServerRuntimeState.Running && cur.projectId == project.id) {
+                withContext(Dispatchers.IO) { httpServer.stop() }
+                _toastEvents.tryEmit("تم إيقاف الخادم المحلي")
+            } else {
+                startLocalServer(project)
+            }
         }
     }
 
-    private fun startLocalServer(project: PhpProjectEntity): ServerRuntimeState {
-        val res = httpServer.start(
-            projectId = project.id,
-            projectRoot = File(project.rootPath),
-            entryFile = project.entryFile,
-            preferredPort = project.port,
-            displayErrors = project.displayErrors,
-            onLog = { entry ->
-                viewModelScope.launch(Dispatchers.IO) {
-                    repository.appendLog(entry)
-                }
-            },
-        )
+    private suspend fun startLocalServer(project: PhpProjectEntity): ServerRuntimeState {
+        val allowLan = _workspace.value.editorConfig.allowLanServer
+        val res = withContext(Dispatchers.IO) {
+            httpServer.start(
+                projectId = project.id,
+                projectRoot = File(project.rootPath),
+                entryFile = project.entryFile,
+                preferredPort = project.port,
+                displayErrors = project.displayErrors,
+                allowLanAccess = allowLan,
+                onLog = { entry ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        repository.appendLog(entry)
+                    }
+                },
+            )
+        }
         if (res is ServerRuntimeState.Running) {
             val baseUrl = "${res.baseUrl}/${project.entryFile}"
             _workspace.update {
@@ -977,8 +1156,11 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 _workspace.update {
                     it.copy(
+                        sqliteDbSummary = null,
                         sqliteTables = emptyList(),
                         selectedSqliteTable = null,
+                        sqliteTablePage = null,
+                        sqliteQueryHistory = emptyList(),
                         sqlResult = null,
                         pdoCodeInput = "",
                     )
@@ -990,22 +1172,50 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectSqliteFile(relPath: String) {
         val project = _workspace.value.project ?: return
         val safeDbFile = storage.resolveSafeChildPath(project.rootPath, relPath) ?: return
-        _workspace.update { it.copy(selectedSqliteFile = relPath, selectedSqliteTable = null, sqlResult = null) }
+        _workspace.update {
+            it.copy(
+                selectedSqliteFile = relPath,
+                selectedSqliteTable = null,
+                sqliteTablePage = null,
+                sqlResult = null,
+            )
+        }
         viewModelScope.launch {
             loadSqliteTables(safeDbFile, relPath)
         }
     }
 
     private suspend fun loadSqliteTables(dbFile: File, dbRelPath: String) {
+        val summary = SqliteInspectorHelper.inspectDatabaseSummary(dbFile, dbRelPath)
         val tables = SqliteInspectorHelper.listTables(dbFile)
         val currentSelected = _workspace.value.selectedSqliteTable?.takeIf { sel -> tables.any { it.name == sel } }
             ?: tables.firstOrNull()?.name
         val activeTable = tables.firstOrNull { it.name == currentSelected }
+        val prevPage = _workspace.value.sqliteTablePage?.takeIf { it.tableName == currentSelected }
+        val refreshedPage = if (activeTable != null) {
+            SqliteInspectorHelper.browseTablePage(
+                dbFile = dbFile,
+                tableName = activeTable.name,
+                page = prevPage?.page ?: 0,
+                pageSize = prevPage?.pageSize ?: 25,
+                sortColumn = prevPage?.sortColumn,
+                sortAsc = prevPage?.sortAsc ?: true,
+                filterQuery = prevPage?.filterQuery ?: "",
+            )
+        } else {
+            null
+        }
+        val projectId = _workspace.value.project?.id
+        val persistedHistory = if (projectId != null) {
+            sqliteHistoryStore.loadHistory(projectId, dbRelPath)
+        } else {
+            emptyList()
+        }
         _workspace.update { state ->
             val defaultPdo = if (state.pdoCodeInput.isBlank()) {
                 SqliteInspectorHelper.buildPdoPhpCode(
                     dbRelPath,
-                    com.example.ui.sqlite.PdoQueryTemplate.SELECT,
+                    PdoQueryTemplate.SELECT,
                     activeTable,
                 )
             } else {
@@ -1017,8 +1227,12 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 state.sqlInput
             }
             state.copy(
+                sqliteDbSummary = summary,
                 sqliteTables = tables,
                 selectedSqliteTable = currentSelected,
+                sqliteTablePage = refreshedPage,
+                sqliteBrowserLoading = false,
+                sqliteQueryHistory = persistedHistory,
                 sqlInput = defaultSql,
                 pdoCodeInput = defaultPdo,
             )
@@ -1026,10 +1240,19 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createNewSqliteDatabase(fileName: String, createStarterTable: Boolean) {
+        val preset = if (createStarterTable) SqliteStarterPreset.TASKS else SqliteStarterPreset.EMPTY
+        createNewSqliteDatabaseWithPreset(fileName, preset)
+    }
+
+    fun createNewSqliteDatabaseWithPreset(fileName: String, preset: SqliteStarterPreset) {
         val project = _workspace.value.project ?: return
         val cleanBase = fileName.trim().replace("\u0000", "").replace('\\', '/').trimStart('/')
         if (cleanBase.isBlank()) return
-        val finalName = if (cleanBase.endsWith(".db", true) || cleanBase.endsWith(".sqlite", true)) {
+        val finalName = if (
+            cleanBase.endsWith(".db", true) ||
+            cleanBase.endsWith(".sqlite", true) ||
+            cleanBase.endsWith(".sqlite3", true)
+        ) {
             cleanBase
         } else {
             "$cleanBase.db"
@@ -1040,16 +1263,18 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         viewModelScope.launch {
-            SqliteInspectorHelper.createDatabase(target)
+            SqliteInspectorHelper.createDatabaseWithPreset(target, preset)
                 .onSuccess {
-                    if (createStarterTable) {
-                        SqliteInspectorHelper.executeQuery(
-                            target,
-                            "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);",
+                    refreshFileTree(project)
+                    _workspace.update {
+                        it.copy(
+                            selectedSqliteFile = finalName,
+                            selectedSqliteTable = null,
+                            sqliteTablePage = null,
+                            sqlInput = "",
+                            pdoCodeInput = "",
                         )
                     }
-                    refreshFileTree(project)
-                    _workspace.update { it.copy(selectedSqliteFile = finalName, sqlInput = "", pdoCodeInput = "") }
                     refreshSqliteFiles()
                     _toastEvents.tryEmit("تم إنشاء قاعدة البيانات $finalName")
                 }
@@ -1065,7 +1290,15 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val relPath = state.selectedSqliteFile ?: return
         if (storage.deleteRelativePath(project.rootPath, relPath)) {
             refreshFileTree(project)
-            _workspace.update { it.copy(selectedSqliteFile = null, selectedSqliteTable = null, sqlResult = null) }
+            _workspace.update {
+                it.copy(
+                    selectedSqliteFile = null,
+                    sqliteDbSummary = null,
+                    selectedSqliteTable = null,
+                    sqliteTablePage = null,
+                    sqlResult = null,
+                )
+            }
             refreshSqliteFiles()
             _toastEvents.tryEmit("تم حذف قاعدة البيانات $relPath")
         }
@@ -1076,7 +1309,7 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val dbRel = state.selectedSqliteFile ?: return
         val table = state.sqliteTables.firstOrNull { it.name == tableName }
         val sql = "SELECT * FROM ${SqliteInspectorHelper.quoteIdentifier(tableName)} LIMIT 50;"
-        val pdo = SqliteInspectorHelper.buildPdoPhpCode(dbRel, com.example.ui.sqlite.PdoQueryTemplate.SELECT, table)
+        val pdo = SqliteInspectorHelper.buildPdoPhpCode(dbRel, PdoQueryTemplate.SELECT, table)
         _workspace.update {
             it.copy(
                 selectedSqliteTable = tableName,
@@ -1084,10 +1317,43 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 pdoCodeInput = pdo,
             )
         }
-        runSqliteQuery(sql)
+        browseSelectedTable(tableName = tableName, page = 0, sortColumn = null, sortAsc = true, filterQuery = "")
     }
 
-    fun applyPdoTemplate(template: com.example.ui.sqlite.PdoQueryTemplate) {
+    fun browseSelectedTable(
+        tableName: String? = null,
+        page: Int = 0,
+        pageSize: Int = 25,
+        sortColumn: String? = _workspace.value.sqliteTablePage?.sortColumn,
+        sortAsc: Boolean = _workspace.value.sqliteTablePage?.sortAsc ?: true,
+        filterQuery: String = _workspace.value.sqliteTablePage?.filterQuery ?: "",
+    ) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val targetTable = tableName ?: state.selectedSqliteTable ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        _workspace.update { it.copy(sqliteBrowserLoading = true) }
+        viewModelScope.launch {
+            val tablePage = SqliteInspectorHelper.browseTablePage(
+                dbFile = dbFile,
+                tableName = targetTable,
+                page = page,
+                pageSize = pageSize,
+                sortColumn = sortColumn,
+                sortAsc = sortAsc,
+                filterQuery = filterQuery,
+            )
+            _workspace.update {
+                it.copy(
+                    sqliteTablePage = tablePage,
+                    sqliteBrowserLoading = false,
+                )
+            }
+        }
+    }
+
+    fun applyPdoTemplate(template: PdoQueryTemplate) {
         val state = _workspace.value
         val dbRel = state.selectedSqliteFile ?: return
         val table = state.sqliteTables.firstOrNull { it.name == state.selectedSqliteTable }
@@ -1099,7 +1365,7 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun createSqliteTable(tableName: String, columns: List<com.example.ui.sqlite.SqliteColumnInfo>) {
+    fun createSqliteTable(tableName: String, columns: List<SqliteColumnInfo>) {
         val state = _workspace.value
         val project = state.project ?: return
         val relDb = state.selectedSqliteFile ?: return
@@ -1108,9 +1374,65 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             val result = SqliteInspectorHelper.createTable(dbFile, tableName, columns)
             _workspace.update { it.copy(sqlResult = result) }
             if (!result.isError) {
+                val clean = tableName.trim()
+                _workspace.update { it.copy(selectedSqliteTable = clean) }
                 loadSqliteTables(dbFile, relDb)
-                _workspace.update { it.copy(selectedSqliteTable = tableName.trim()) }
-                _toastEvents.tryEmit("تم إنشاء الجدول $tableName")
+                _toastEvents.tryEmit("تم إنشاء الجدول $clean")
+            } else {
+                _toastEvents.tryEmit(result.message)
+            }
+        }
+    }
+
+    fun addSqliteColumn(tableName: String, column: SqliteColumnInfo) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            val result = SqliteInspectorHelper.addColumn(dbFile, tableName, column)
+            _workspace.update { it.copy(sqlResult = result) }
+            if (!result.isError) {
+                loadSqliteTables(dbFile, relDb)
+                _toastEvents.tryEmit("تمت إضافة العمود ${column.name} بنجاح")
+            } else {
+                _toastEvents.tryEmit(result.message)
+            }
+        }
+    }
+
+    fun renameSqliteTable(oldName: String, newName: String) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            val result = SqliteInspectorHelper.renameTable(dbFile, oldName, newName)
+            _workspace.update { it.copy(sqlResult = result) }
+            if (!result.isError) {
+                val cleanNew = newName.trim()
+                _workspace.update { it.copy(selectedSqliteTable = cleanNew) }
+                loadSqliteTables(dbFile, relDb)
+                _toastEvents.tryEmit("تمت إعادة تسمية الجدول إلى $cleanNew")
+            } else {
+                _toastEvents.tryEmit(result.message)
+            }
+        }
+    }
+
+    fun truncateSqliteTable(tableName: String) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            val result = SqliteInspectorHelper.truncateTable(dbFile, tableName)
+            _workspace.update { it.copy(sqlResult = result) }
+            if (!result.isError) {
+                loadSqliteTables(dbFile, relDb)
+                _toastEvents.tryEmit("تم تفريغ جميع صفوف الجدول $tableName")
+            } else {
+                _toastEvents.tryEmit(result.message)
             }
         }
     }
@@ -1126,22 +1448,159 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
             if (!result.isError) {
                 loadSqliteTables(dbFile, relDb)
                 _toastEvents.tryEmit("تم حذف الجدول $tableName")
+            } else {
+                _toastEvents.tryEmit(result.message)
             }
         }
     }
 
-    fun insertSqliteRow(tableName: String, values: Map<String, String>) {
+    fun insertSqliteRow(
+        tableName: String,
+        values: Map<String, String>,
+        nullColumns: Set<String> = emptySet(),
+    ) {
         val state = _workspace.value
         val project = state.project ?: return
         val relDb = state.selectedSqliteFile ?: return
         val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
         viewModelScope.launch {
-            val result = SqliteInspectorHelper.insertRow(dbFile, tableName, values)
+            val result = SqliteInspectorHelper.insertRow(dbFile, tableName, values, nullColumns)
             _workspace.update { it.copy(sqlResult = result) }
             if (!result.isError) {
                 loadSqliteTables(dbFile, relDb)
-                runSqliteQuery("SELECT * FROM ${SqliteInspectorHelper.quoteIdentifier(tableName)} LIMIT 50;")
+                _toastEvents.tryEmit(result.message)
+            } else {
+                _toastEvents.tryEmit(result.message)
             }
+        }
+    }
+
+    fun updateSqliteRow(
+        tableName: String,
+        rowId: Long,
+        values: Map<String, String>,
+        nullColumns: Set<String> = emptySet(),
+    ) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            val result = SqliteInspectorHelper.updateRowByRowId(dbFile, tableName, rowId, values, nullColumns)
+            _workspace.update { it.copy(sqlResult = result) }
+            if (!result.isError) {
+                loadSqliteTables(dbFile, relDb)
+                _toastEvents.tryEmit(result.message)
+            } else {
+                _toastEvents.tryEmit(result.message)
+            }
+        }
+    }
+
+    fun deleteSqliteRow(tableName: String, rowId: Long) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            val result = SqliteInspectorHelper.deleteRowByRowId(dbFile, tableName, rowId)
+            _workspace.update { it.copy(sqlResult = result) }
+            if (!result.isError) {
+                loadSqliteTables(dbFile, relDb)
+                _toastEvents.tryEmit(result.message)
+            } else {
+                _toastEvents.tryEmit(result.message)
+            }
+        }
+    }
+
+    fun exportSqliteDumpToProject() {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            SqliteInspectorHelper.exportDatabaseSqlDump(dbFile)
+                .onSuccess { dumpSql ->
+                    val base = relDb.substringAfterLast('/').substringBeforeLast('.')
+                    val outPath = "${base}_dump.sql"
+                    if (storage.writeFileText(project.rootPath, outPath, dumpSql)) {
+                        refreshFileTree(project)
+                        _toastEvents.tryEmit("تم تصدير النسخة SQL إلى $outPath داخل المشروع")
+                    }
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit("تعذر تصدير SQL: ${err.message}")
+                }
+        }
+    }
+
+    fun exportSqliteTableToCsv(tableName: String) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
+        viewModelScope.launch {
+            SqliteInspectorHelper.exportTableCsv(dbFile, tableName)
+                .onSuccess { csv ->
+                    val outPath = "${tableName}_export.csv"
+                    if (storage.writeFileText(project.rootPath, outPath, csv)) {
+                        refreshFileTree(project)
+                        _toastEvents.tryEmit("تم تصدير الجدول إلى $outPath داخل المشروع")
+                    }
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit("تعذر تصدير CSV: ${err.message}")
+                }
+        }
+    }
+
+    fun clearSqliteQueryHistory(keepPinned: Boolean = false) {
+        val state = _workspace.value
+        val projectId = state.project?.id
+        val relDb = state.selectedSqliteFile
+        if (projectId != null && relDb != null) {
+            viewModelScope.launch {
+                val remaining = sqliteHistoryStore.clearHistory(projectId, relDb, keepPinned)
+                _workspace.update { it.copy(sqliteQueryHistory = remaining) }
+                _toastEvents.tryEmit(if (keepPinned) "تم مسح السجل غير المثبّت" else "تم مسح سجل الاستعلامات")
+            }
+        } else {
+            _workspace.update {
+                it.copy(
+                    sqliteQueryHistory = if (keepPinned) it.sqliteQueryHistory.filter { h -> h.isPinned } else emptyList(),
+                )
+            }
+        }
+    }
+
+    fun togglePinSqliteHistoryEntry(entryId: String) {
+        val state = _workspace.value
+        val projectId = state.project?.id ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        viewModelScope.launch {
+            val updated = sqliteHistoryStore.togglePin(projectId, relDb, entryId)
+            _workspace.update { it.copy(sqliteQueryHistory = updated) }
+        }
+    }
+
+    fun deleteSqliteHistoryEntry(entryId: String) {
+        val state = _workspace.value
+        val projectId = state.project?.id ?: return
+        val relDb = state.selectedSqliteFile ?: return
+        viewModelScope.launch {
+            val updated = sqliteHistoryStore.deleteEntry(projectId, relDb, entryId)
+            _workspace.update { it.copy(sqliteQueryHistory = updated) }
+        }
+    }
+
+    fun rerunSqliteHistoryEntry(entry: SqliteQueryHistoryEntry) {
+        if (entry.isPdo) {
+            _workspace.update { it.copy(pdoCodeInput = entry.query) }
+            runPhpPdoQuery(overrideCode = entry.query)
+        } else {
+            _workspace.update { it.copy(sqlInput = entry.query) }
+            runSqliteQuery(overrideSql = entry.query)
         }
     }
 
@@ -1161,20 +1620,48 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val sql = overrideSql ?: state.sqlInput
         viewModelScope.launch {
             val result = SqliteInspectorHelper.executeQuery(dbFile, sql)
-            _workspace.update { it.copy(sqlResult = result) }
+            val histItem = SqliteQueryHistoryEntry(
+                query = sql.trim(),
+                isPdo = false,
+                isError = result.isError,
+                durationMs = result.durationMs,
+                summary = result.message,
+                dbFile = relDb,
+            )
+            val updatedHistory = sqliteHistoryStore.recordQuery(project.id, relDb, histItem)
+            _workspace.update {
+                it.copy(
+                    sqlResult = result,
+                    sqliteQueryHistory = updatedHistory,
+                )
+            }
             loadSqliteTables(dbFile, relDb)
         }
     }
 
-    fun runPhpPdoQuery() {
+    fun runPhpPdoQuery(overrideCode: String? = null) {
         val state = _workspace.value
         val project = state.project ?: return
         val relDb = state.selectedSqliteFile ?: return
         val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb) ?: return
-        val code = state.pdoCodeInput
+        val code = overrideCode ?: state.pdoCodeInput
         viewModelScope.launch {
             val result = SqliteInspectorHelper.executePhpPdoSnippet(File(project.rootPath), code)
-            _workspace.update { it.copy(sqlResult = result) }
+            val histItem = SqliteQueryHistoryEntry(
+                query = code.trim(),
+                isPdo = true,
+                isError = result.isError,
+                durationMs = result.durationMs,
+                summary = result.message,
+                dbFile = relDb,
+            )
+            val updatedHistory = sqliteHistoryStore.recordQuery(project.id, relDb, histItem)
+            _workspace.update {
+                it.copy(
+                    sqlResult = result,
+                    sqliteQueryHistory = updatedHistory,
+                )
+            }
             loadSqliteTables(dbFile, relDb)
         }
     }
@@ -1227,7 +1714,7 @@ try {
             if (runMode == ProjectRunMode.LOCAL_ENGINE) {
                 startLocalServer(updated)
             } else {
-                httpServer.stop()
+                withContext(Dispatchers.IO) { httpServer.stop() }
                 val remote = remoteProfileId?.let { repository.getRemoteProfile(it) }
                 if (remote != null) {
                     _workspace.update {
@@ -1265,6 +1752,223 @@ try {
         }
     }
 
+    // ─── Zen Mode, Bookmarks, Local History, Quick REPL, AI Fix, LAN & Full Backup ───
+
+    fun toggleZenMode() {
+        _workspace.update { it.copy(isZenMode = !it.isZenMode) }
+    }
+
+    fun setZenMode(enabled: Boolean) {
+        _workspace.update { it.copy(isZenMode = enabled) }
+    }
+
+    fun toggleBookmarkLine(lineNumber: Int) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val path = state.activeFilePath ?: return
+        if (lineNumber < 1) return
+        val next = if (lineNumber in state.bookmarkedLines) {
+            state.bookmarkedLines - lineNumber
+        } else {
+            state.bookmarkedLines + lineNumber
+        }
+        _workspace.update { it.copy(bookmarkedLines = next) }
+        viewModelScope.launch {
+            metaStore.saveBookmarks(project.id, path, next)
+        }
+    }
+
+    fun loadActiveFileHistory() {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val path = state.activeFilePath ?: return
+        viewModelScope.launch {
+            val snaps = metaStore.loadSnapshots(project.id, path)
+            _workspace.update { it.copy(historySnapshots = snaps) }
+        }
+    }
+
+    fun restoreHistorySnapshot(snapshot: FileHistorySnapshot) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val path = state.activeFilePath ?: return
+        viewModelScope.launch {
+            metaStore.recordSnapshot(project.id, path, state.editorText, label = "قبل الاستعادة", force = true)
+            onEditorTextChange(snapshot.content)
+            _toastEvents.tryEmit("تمت استعادة النسخة المحفوظة بنجاح")
+            loadActiveFileHistory()
+        }
+    }
+
+    fun runQuickPhpRepl(rawCode: String) {
+        val snippet = rawCode.trim()
+        if (snippet.isEmpty()) return
+        val wrapped = if (snippet.contains("<?php") || snippet.contains("<?=")) snippet else "<?php\n$snippet"
+        _workspace.update { it.copy(quickReplResult = QuickReplExecutionResult(isRunning = true)) }
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val startMs = System.currentTimeMillis()
+                val tempDir = File(getApplication<Application>().cacheDir, "php_repl_sandbox").apply { mkdirs() }
+                val scriptFile = File(tempDir, "repl_eval.php")
+                try {
+                    scriptFile.writeText(wrapped)
+                    val interpreter = PhpInterpreter(ConcurrentHashMap())
+                    val req = PhpHttpRequest(
+                        method = "GET",
+                        requestUri = "/repl_eval.php",
+                        scriptPath = scriptFile.absolutePath,
+                        queryParams = emptyMap(),
+                        postParams = emptyMap(),
+                        cookies = emptyMap(),
+                        headers = emptyMap(),
+                        rawBody = "",
+                        serverPort = 8080,
+                    )
+                    val exec = interpreter.executeScript(tempDir, scriptFile, req, displayErrors = true)
+                    val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                    QuickReplExecutionResult(
+                        stdout = exec.body,
+                        errors = exec.errors.map { item ->
+                            if (item.line != null) "سطر ${item.line}: ${item.message}" else item.message
+                        },
+                        durationMs = elapsed,
+                        isRunning = false,
+                    )
+                } catch (e: Exception) {
+                    val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                    QuickReplExecutionResult(
+                        stdout = "",
+                        errors = listOf(e.message ?: "حدث خطأ غير متوقع أثناء التشغيل"),
+                        durationMs = elapsed,
+                        isRunning = false,
+                    )
+                }
+            }
+            _workspace.update { it.copy(quickReplResult = result) }
+        }
+    }
+
+    fun requestAiQuickFix() {
+        val state = _workspace.value
+        val path = state.activeFilePath ?: return
+        val code = state.editorText
+        val lang = CodeLanguage.fromFilePath(path)
+        val diagnostics = state.diagnostics
+        val summary = diagnostics.firstOrNull()?.let { "سطر ${it.line}: ${it.message}" } ?: "فحص وإصلاح الكود"
+
+        aiQuickFixJob?.cancel()
+        aiQuickFixJob = viewModelScope.launch {
+            _workspace.update { it.copy(aiQuickFixState = AiQuickFixUiState.Loading(path, summary)) }
+            val result = aiQuickFixService.requestFix(
+                filePath = path,
+                language = lang,
+                sourceCode = code,
+                diagnostics = diagnostics,
+            )
+            result.onSuccess { fix ->
+                _workspace.update {
+                    it.copy(
+                        aiQuickFixState = AiQuickFixUiState.Ready(
+                            filePath = path,
+                            explanation = fix.explanation,
+                            originalCode = code,
+                            fixedCode = fix.fixedCode,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _workspace.update {
+                    it.copy(
+                        aiQuickFixState = AiQuickFixUiState.Error(
+                            err.message ?: "تعذر الاتصال بخدمة الذكاء الاصطناعي.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyAiQuickFix(fixedCode: String) {
+        val state = _workspace.value
+        val project = state.project
+        val path = state.activeFilePath
+        if (project != null && path != null) {
+            viewModelScope.launch {
+                metaStore.recordSnapshot(project.id, path, state.editorText, label = "قبل إصلاح الذكاء الاصطناعي", force = true)
+            }
+        }
+        onEditorTextChange(fixedCode)
+        _workspace.update { it.copy(aiQuickFixState = AiQuickFixUiState.Idle) }
+        _toastEvents.tryEmit("تم تطبيق الإصلاح الذكي وحفظ الملف تلقائياً")
+    }
+
+    fun dismissAiQuickFix() {
+        aiQuickFixJob?.cancel()
+        _workspace.update { it.copy(aiQuickFixState = AiQuickFixUiState.Idle) }
+    }
+
+    fun toggleLanServerMode(enabled: Boolean) {
+        updateEditorConfig { it.copy(allowLanServer = enabled) }
+        val project = _workspace.value.project ?: return
+        if (project.runMode != ProjectRunMode.LOCAL_ENGINE.name) return
+        viewModelScope.launch {
+            val res = startLocalServer(project)
+            if (res is ServerRuntimeState.Running) {
+                if (enabled && res.lanUrl != null) {
+                    _toastEvents.tryEmit("تم تفعيل المعاينة عبر Wi-Fi: ${res.lanUrl}")
+                } else if (enabled) {
+                    _toastEvents.tryEmit("تم تفعيل وضع LAN (تأكد من الاتصال بشبكة Wi-Fi)")
+                } else {
+                    _toastEvents.tryEmit("تم حصر الخادم على الجهاز المحلي (127.0.0.1)")
+                }
+            }
+        }
+    }
+
+    fun exportFullBackupToUri(targetUri: Uri) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            try {
+                flushAutoSaveNow()
+                val allProjects = projects.value
+                val allProfiles = remoteProfiles.value
+                backupArchiveManager.exportAllToUri(targetUri, allProjects, allProfiles)
+                    .onSuccess { summary ->
+                        _toastEvents.tryEmit(
+                            "تم تصدير النسخة الاحتياطية (${summary.projectCount} مشروع، ${summary.totalFiles} ملف)",
+                        )
+                    }
+                    .onFailure { err ->
+                        _toastEvents.tryEmit("فشل تصدير النسخة الاحتياطية: ${err.message}")
+                    }
+            } finally {
+                _isImporting.value = false
+            }
+        }
+    }
+
+    fun restoreFullBackupFromUri(sourceUri: Uri) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            try {
+                backupArchiveManager.restoreFromUri(
+                    sourceUri = sourceUri,
+                    onPersistProject = { project -> db.projectDao().insertProject(project) },
+                    onPersistRemoteProfile = { profile -> db.remoteServerDao().insertProfile(profile) },
+                ).onSuccess { summary ->
+                    _toastEvents.tryEmit(
+                        "تمت استعادة ${summary.restoredProjects} مشروع و${summary.restoredProfiles} خادم بنجاح",
+                    )
+                }.onFailure { err ->
+                    _toastEvents.tryEmit("فشل استعادة النسخة الاحتياطية: ${err.message}")
+                }
+            } finally {
+                _isImporting.value = false
+            }
+        }
+    }
+
     private fun resolveUriDisplayName(uri: Uri): String? {
         return getApplication<Application>().contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -1274,6 +1978,6 @@ try {
 
     override fun onCleared() {
         super.onCleared()
-        httpServer.stop()
+        Thread { runCatching { httpServer.stop() } }.start()
     }
 }

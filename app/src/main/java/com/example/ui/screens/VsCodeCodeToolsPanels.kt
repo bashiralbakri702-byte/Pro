@@ -18,21 +18,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,8 +47,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -57,14 +66,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.editor.CodeLanguage
+import com.example.ui.editor.CustomLanguagePackStore
 import com.example.ui.editor.DiagnosticSeverity
 import com.example.ui.editor.DocumentSymbol
 import com.example.ui.editor.EditorDiagnostic
 import com.example.ui.editor.EditorExtensionId
 import com.example.ui.editor.EditorThemePalette
 import com.example.ui.editor.SymbolKind
+import com.example.ui.theme.IdeTextPrimary
+import com.example.ui.theme.IdeTextSecondary
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LiquidGlassChip
+import com.example.ui.theme.LiquidGlassFillHeavy
+import com.example.ui.theme.LiquidGlassPrimaryButton
+import com.example.ui.theme.LiquidGlassTextField
+import com.example.ui.theme.LiquidRimCyan
+import com.example.ui.theme.LiquidRimViolet
 import com.example.ui.theme.LogError
 import com.example.ui.theme.LogWarning
 import com.example.ui.theme.PhpIndigo
@@ -149,7 +168,7 @@ fun VsCodeOutlinePanel(
                 contentPadding = PaddingValues(8.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                items(filtered, key = { "${it.kind}_${it.name}_${it.lineNumber}" }) { sym ->
+                itemsIndexed(filtered, key = { index, sym -> "${index}_${sym.kind}_${sym.name}_${sym.lineNumber}" }) { _, sym ->
                     val badgeColor = when (sym.kind) {
                         SymbolKind.CLASS -> theme.syntaxClass
                         SymbolKind.FUNCTION -> theme.syntaxFunction
@@ -383,6 +402,13 @@ fun VsCodeExtensionsPanel(
     onToggleExtension: (EditorExtensionId) -> Unit,
     onClosePanel: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(context) {
+        CustomLanguagePackStore.ensureInitialized(context)
+    }
+    val customPacks by CustomLanguagePackStore.packs.collectAsStateWithLifecycle()
+    var showAddPackDialog by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -399,7 +425,7 @@ fun VsCodeExtensionsPanel(
             Column(modifier = Modifier.weight(1f)) {
                 Text("حزم وإضافات اللغات (Extensions)", style = MaterialTheme.typography.titleSmall, color = theme.textPrimary)
                 Text(
-                    text = "${enabledExtensions.size} / ${EditorExtensionId.entries.size} إضافة مفعّلة",
+                    text = "${enabledExtensions.size + customPacks.count { it.enabled }} حزمة مفعّلة • ${customPacks.size} مخصصة",
                     style = MaterialTheme.typography.labelSmall,
                     color = theme.textMuted,
                 )
@@ -411,13 +437,125 @@ fun VsCodeExtensionsPanel(
             }
         }
 
-        HorizontalDivider(color = theme.border)
+        // Add Custom Language Pack / Extension CTA button
+        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+            LiquidGlassPrimaryButton(
+                onClick = { showAddPackDialog = true },
+                cornerRadius = 14.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("add_custom_language_pack_btn"),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("إضافة حزمة أو إضافة للغة معينة", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+
+        HorizontalDivider(color = theme.border, modifier = Modifier.padding(top = 4.dp))
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (customPacks.isNotEmpty()) {
+                item(key = "custom_packs_header") {
+                    Text(
+                        text = "الحزم المخصصة المضافة (${customPacks.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LiquidRimCyan,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+                items(customPacks, key = { "custom_${it.id}" }) { pack ->
+                    val badgeTint = when (pack.language) {
+                        CodeLanguage.PHP -> Color(0xFF8993BE)
+                        CodeLanguage.HTML -> Color(0xFFE44D26)
+                        CodeLanguage.CSS -> Color(0xFF38BDF8)
+                        CodeLanguage.JAVASCRIPT -> Color(0xFFFACC15)
+                        CodeLanguage.SQL, CodeLanguage.JSON -> ServerEmerald
+                        CodeLanguage.PLAIN -> LiquidRimViolet
+                    }
+                    Surface(
+                        color = theme.editorBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (pack.enabled) badgeTint.copy(alpha = 0.5f) else theme.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_pack_card_${pack.id}"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    color = badgeTint.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = pack.language.name,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeTint,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pack.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${pack.symbols.size} دالة/اختصار • ${pack.snippets.size} قالب",
+                                        fontSize = 10.sp,
+                                        color = theme.textMuted,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { CustomLanguagePackStore.deletePack(context, pack.id) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "حذف الحزمة", tint = LogError, modifier = Modifier.size(16.dp))
+                                }
+                                Switch(
+                                    checked = pack.enabled,
+                                    onCheckedChange = { CustomLanguagePackStore.togglePack(context, pack.id) },
+                                )
+                            }
+                            if (pack.description.isNotBlank()) {
+                                Text(
+                                    text = pack.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = theme.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "builtin_packs_header") {
+                    Text(
+                        text = "الحزم الرسمية المدمجة (${EditorExtensionId.entries.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.textSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
             items(EditorExtensionId.entries, key = { it.name }) { ext ->
                 val enabled = ext in enabledExtensions
                 val badgeTint = when (ext) {
@@ -426,11 +564,12 @@ fun VsCodeExtensionsPanel(
                     EditorExtensionId.CSS_INTELLISENSE -> Color(0xFF38BDF8)
                     EditorExtensionId.JS_ES6_PACK -> Color(0xFFFACC15)
                     EditorExtensionId.JSON_SQL_PACK -> ServerEmerald
+                    EditorExtensionId.PHP_SECURITY_API_PACK -> LiquidRimViolet
                     EditorExtensionId.BRACKET_COLORIZER -> ServerCyan
                 }
                 Surface(
                     color = theme.editorBg,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, if (enabled) badgeTint.copy(alpha = 0.45f) else theme.border),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -486,6 +625,21 @@ fun VsCodeExtensionsPanel(
                                 modifier = Modifier.testTag("extension_switch_${ext.name.lowercase()}"),
                             )
                         }
+                        if (ext.itemCountLabel.isNotBlank()) {
+                            Surface(
+                                color = badgeTint.copy(alpha = 0.13f),
+                                shape = RoundedCornerShape(100.dp),
+                                border = BorderStroke(0.7.dp, badgeTint.copy(alpha = 0.4f)),
+                            ) {
+                                Text(
+                                    text = "${ext.languageBadge} • ${ext.itemCountLabel}",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeTint,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         Text(
                             text = ext.description,
                             style = MaterialTheme.typography.bodySmall,
@@ -496,6 +650,142 @@ fun VsCodeExtensionsPanel(
             }
         }
     }
+
+    if (showAddPackDialog) {
+        AddCustomLanguagePackDialog(
+            onDismiss = { showAddPackDialog = false },
+            onSave = { name, language, desc, symbols, snipPrefix, snipBody ->
+                CustomLanguagePackStore.addPack(
+                    context = context,
+                    name = name,
+                    language = language,
+                    description = desc,
+                    symbolsRaw = symbols,
+                    snippetPrefix = snipPrefix,
+                    snippetBody = snipBody,
+                )
+                showAddPackDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AddCustomLanguagePackDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String, language: CodeLanguage, desc: String, symbols: String, snipPrefix: String, snipBody: String) -> Unit,
+) {
+    var selectedLanguage by remember { mutableStateOf(CodeLanguage.PHP) }
+    var packName by remember { mutableStateOf("") }
+    var packDesc by remember { mutableStateOf("") }
+    var symbolsRaw by remember { mutableStateOf("") }
+    var snippetPrefix by remember { mutableStateOf("") }
+    var snippetBody by remember { mutableStateOf("") }
+
+    val supportedLanguages = remember {
+        listOf(
+            CodeLanguage.PHP,
+            CodeLanguage.HTML,
+            CodeLanguage.CSS,
+            CodeLanguage.JAVASCRIPT,
+            CodeLanguage.SQL,
+            CodeLanguage.JSON,
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LiquidGlassFillHeavy,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "إضافة حزمة أو مكتبة للغة",
+                color = IdeTextPrimary,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("اختر اللغة المستهدفة", style = MaterialTheme.typography.labelSmall, color = IdeTextSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(supportedLanguages, key = { it.name }) { lang ->
+                        LiquidGlassChip(
+                            label = lang.name,
+                            selected = selectedLanguage == lang,
+                            onClick = { selectedLanguage = lang },
+                            modifier = Modifier.testTag("custom_pack_lang_${lang.name.lowercase()}"),
+                        )
+                    }
+                }
+                LiquidGlassTextField(
+                    value = packName,
+                    onValueChange = { packName = it },
+                    placeholder = "اسم الحزمة (مثال: Laravel Helpers أو Tailwind)",
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_pack_name_input"),
+                )
+                LiquidGlassTextField(
+                    value = packDesc,
+                    onValueChange = { packDesc = it },
+                    placeholder = "وصف مختصر للحزمة (اختياري)",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    LiquidGlassTextField(
+                        value = symbolsRaw,
+                        onValueChange = { symbolsRaw = it },
+                        placeholder = "الدوال أو الكلمات مفصولة بفاصلة (مثال: dd(), route(), collect())",
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_pack_symbols_input"),
+                    )
+                    LiquidGlassTextField(
+                        value = snippetPrefix,
+                        onValueChange = { snippetPrefix = it },
+                        placeholder = "اختصار قالب سريع (اختياري، مثال: api_ctrl)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LiquidGlassTextField(
+                        value = snippetBody,
+                        onValueChange = { snippetBody = it },
+                        placeholder = "كود القالب السريع (اختياري)",
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            LiquidGlassPrimaryButton(
+                onClick = {
+                    onSave(packName, selectedLanguage, packDesc, symbolsRaw, snippetPrefix, snippetBody)
+                },
+                enabled = packName.isNotBlank() && (symbolsRaw.isNotBlank() || snippetPrefix.isNotBlank()),
+                cornerRadius = 14.dp,
+                modifier = Modifier.testTag("confirm_add_custom_pack_btn"),
+            ) {
+                Text("إضافة وتفعيل", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء", color = IdeTextSecondary)
+            }
+        },
+    )
 }
 
 data class SymbolKeySpec(
@@ -512,6 +802,7 @@ private val CORE_PROGRAMMING_SYMBOLS: List<SymbolKeySpec> = listOf(
     SymbolKeySpec(")", ")"),
     SymbolKeySpec("\"\"", "\"\"", cursorBack = 1),
     SymbolKeySpec("''", "''", cursorBack = 1),
+    SymbolKeySpec("``", "``", cursorBack = 1),
     SymbolKeySpec("{}", "{}", cursorBack = 1),
     SymbolKeySpec("{", "{"),
     SymbolKeySpec("}", "}"),
@@ -521,21 +812,50 @@ private val CORE_PROGRAMMING_SYMBOLS: List<SymbolKeySpec> = listOf(
     SymbolKeySpec("<>", "<>", cursorBack = 1),
     SymbolKeySpec("<", "<"),
     SymbolKeySpec(">", ">"),
-    SymbolKeySpec("/", "/"),
     SymbolKeySpec("=", "="),
-    SymbolKeySpec(":", ":"),
-    SymbolKeySpec("_", "_"),
-    SymbolKeySpec("-", "-"),
-    SymbolKeySpec("+", "+"),
-    SymbolKeySpec("*", "*"),
+    SymbolKeySpec("==", "=="),
+    SymbolKeySpec("===", "==="),
     SymbolKeySpec("!", "!"),
-    SymbolKeySpec("&", "&"),
-    SymbolKeySpec("|", "|"),
-    SymbolKeySpec("?", "?"),
+    SymbolKeySpec("!=", "!="),
+    SymbolKeySpec("!==", "!=="),
+    SymbolKeySpec("<=", "<="),
+    SymbolKeySpec(">=", ">="),
+    SymbolKeySpec("<=>", "<=>"),
     SymbolKeySpec("->", "->"),
     SymbolKeySpec("=>", " => "),
+    SymbolKeySpec("::", "::"),
+    SymbolKeySpec("??", " ?? "),
+    SymbolKeySpec("?:", " ?: "),
+    SymbolKeySpec("?->", "?->"),
+    SymbolKeySpec("+", "+"),
+    SymbolKeySpec("-", "-"),
+    SymbolKeySpec("*", "*"),
+    SymbolKeySpec("/", "/"),
+    SymbolKeySpec("%", "%"),
+    SymbolKeySpec("**", "**"),
+    SymbolKeySpec("++", "++"),
+    SymbolKeySpec("--", "--"),
+    SymbolKeySpec("&&", "&&"),
+    SymbolKeySpec("||", "||"),
+    SymbolKeySpec("&", "&"),
+    SymbolKeySpec("|", "|"),
+    SymbolKeySpec("^", "^"),
+    SymbolKeySpec("~", "~"),
+    SymbolKeySpec("<<", "<<"),
+    SymbolKeySpec(">>", ">>"),
+    SymbolKeySpec("...", "..."),
+    SymbolKeySpec(":", ":"),
+    SymbolKeySpec(",", ","),
+    SymbolKeySpec(".", "."),
+    SymbolKeySpec("_", "_"),
+    SymbolKeySpec("?", "?"),
+    SymbolKeySpec("@", "@"),
+    SymbolKeySpec("#", "#"),
     SymbolKeySpec("\\", "\\"),
-    SymbolKeySpec("`", "``", cursorBack = 1),
+    SymbolKeySpec("//", "// "),
+    SymbolKeySpec("/* */", "/*  */", cursorBack = 3),
+    SymbolKeySpec("?>", "?>"),
+    SymbolKeySpec("</>", "<></>", cursorBack = 4),
 )
 
 private fun languageShortcutChips(language: CodeLanguage): List<SymbolKeySpec> = when (language) {

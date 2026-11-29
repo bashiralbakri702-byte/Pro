@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -78,6 +79,7 @@ fun LiveLinterBottomBar(
     onJumpToLine: (Int) -> Unit,
     onApplyQuickFix: (LinterQuickFix) -> Unit,
     onDismiss: () -> Unit,
+    onRequestAiFix: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (diagnostics.isEmpty()) return
@@ -116,21 +118,21 @@ fun LiveLinterBottomBar(
                     .background(accentColor.copy(alpha = 0.85f)),
             )
 
-            // Primary collapsed real-time alert row
+            // Primary collapsed real-time alert row (ultra-compact height)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(accentColor.copy(alpha = 0.11f))
                     .clickable { onJumpToLine(current.line) }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
                     imageVector = severityIcon,
                     contentDescription = if (current.severity == DiagnosticSeverity.ERROR) "خطأ نحوي" else "تحذير",
                     tint = accentColor,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(15.dp),
                 )
 
                 // Exact line pill
@@ -142,10 +144,10 @@ fun LiveLinterBottomBar(
                     Text(
                         text = "سطر ${current.line}",
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = accentColor,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
 
@@ -153,6 +155,7 @@ fun LiveLinterBottomBar(
                 Text(
                     text = current.message,
                     style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
                     color = theme.textPrimary,
                     maxLines = if (expanded) 3 else 1,
                     overflow = TextOverflow.Ellipsis,
@@ -161,7 +164,7 @@ fun LiveLinterBottomBar(
                         .testTag("live_linter_message"),
                 )
 
-                // Optional 1-tap Quick-Fix chip
+                // Optional 1-tap rule Quick-Fix chip
                 current.quickFix?.let { fix ->
                     Surface(
                         color = theme.accent.copy(alpha = 0.2f),
@@ -172,25 +175,56 @@ fun LiveLinterBottomBar(
                             .testTag("live_linter_quick_fix_btn"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Build,
                                 contentDescription = "إصلاح سريع",
                                 tint = theme.accent,
-                                modifier = Modifier.size(11.dp),
+                                modifier = Modifier.size(10.dp),
                             )
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Text(
                                     text = fix.label,
                                     fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
+                                    fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = theme.accent,
                                 )
                             }
+                        }
+                    }
+                }
+
+                // 1-tap AI Quick-Fix chip powered by Firebase AI Logic
+                if (onRequestAiFix != null) {
+                    Surface(
+                        color = PhpIndigo.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, PhpIndigo.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .clickable { onRequestAiFix() }
+                            .testTag("live_linter_ai_fix_btn"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "إصلاح بالذكاء الاصطناعي",
+                                tint = Color(0xFF7DD3FC),
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = "إصلاح AI",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF7DD3FC),
+                            )
                         }
                     }
                 }
