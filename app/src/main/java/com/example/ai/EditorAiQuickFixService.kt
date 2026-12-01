@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.AppFeatures
 import com.example.ui.editor.CodeLanguage
 import com.example.ui.editor.EditorDiagnostic
 import com.google.firebase.Firebase
@@ -69,6 +70,9 @@ class EditorAiQuickFixService {
         sourceCode: String,
         diagnostics: List<EditorDiagnostic>,
     ): Result<AiCodeFixResult> {
+        if (!AppFeatures.isProAiEnabled) {
+            return Result.failure(IllegalStateException("ProAi is disabled in this build."))
+        }
         val diagnosticsBlock = if (diagnostics.isEmpty()) {
             "راجع الكود وأصلح أي خطأ نحوي أو منطقي محتمل."
         } else {

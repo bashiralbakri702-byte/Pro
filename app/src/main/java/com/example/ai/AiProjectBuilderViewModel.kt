@@ -375,6 +375,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun checkConnectionHealth() {
+        if (!com.example.AppFeatures.isProAiEnabled) return
         if (activeHealthJob?.isActive == true) return
         activeHealthJob = viewModelScope.launch {
             if (!isNetworkAvailable()) {
@@ -602,6 +603,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun sendMessage(rawPrompt: String, forceProjectBuild: Boolean = false) {
+        if (!com.example.AppFeatures.isProAiEnabled) return
         val currentState = _uiState.value
         val attachmentsSnapshot = currentState.pendingAttachments
         val prompt = rawPrompt.trim().ifEmpty {

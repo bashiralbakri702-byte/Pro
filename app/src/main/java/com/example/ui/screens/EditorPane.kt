@@ -152,6 +152,7 @@ fun EditorPane(
     state: WorkspaceUiState,
     showPersistentTree: Boolean,
     errorLines: Set<Int> = emptySet(),
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
 ) {
     val config = state.editorConfig
     val theme = remember(config.themeId) { EditorThemeRegistry.paletteFor(config.themeId) }
@@ -1050,7 +1051,11 @@ fun EditorPane(
                                 tfv = updated
                                 viewModel.onEditorTextChange(updated.text)
                             },
-                            onRequestAiFix = { viewModel.requestAiQuickFix() },
+                            onRequestAiFix = if (proAiEnabled) {
+                                { viewModel.requestAiQuickFix() }
+                            } else {
+                                null
+                            },
                             onDismiss = { dismissedLinterSignature = liveLinterSignature },
                         )
                     }
@@ -1213,7 +1218,11 @@ fun EditorPane(
                 showLocalHistorySheet = true
             },
             onOpenQuickRepl = { showQuickReplSheet = true },
-            onRequestAiFix = { viewModel.requestAiQuickFix() },
+            onRequestAiFix = if (proAiEnabled) {
+                { viewModel.requestAiQuickFix() }
+            } else {
+                null
+            },
         )
     }
 
@@ -1293,7 +1302,7 @@ fun EditorPane(
     }
 
     // One-Tap AI Code Error Fix Preview Dialog
-    if (state.aiQuickFixState !is AiQuickFixUiState.Idle) {
+    if (proAiEnabled && state.aiQuickFixState !is AiQuickFixUiState.Idle) {
         AiQuickFixPreviewDialog(
             state = state.aiQuickFixState,
             onApplyFix = { fixedCode ->

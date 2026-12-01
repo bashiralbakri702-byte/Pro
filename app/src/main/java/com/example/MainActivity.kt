@@ -62,13 +62,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure Firebase App Check with launch Intent BEFORE any UI, ViewModel, or Firebase call
-        configureAppCheck(this, intent)
+        // Configure Firebase App Check with launch Intent only when ProAi is enabled in this build
+        val proAiEnabled = AppFeatures.isProAiEnabled
+        if (proAiEnabled) {
+            configureAppCheck(this, intent)
+        }
 
         enableEdgeToEdge()
         setContent {
             val viewModel: PhpStudioViewModel = viewModel()
-            val aiViewModel: AiProjectBuilderViewModel = viewModel()
+            val aiViewModel: AiProjectBuilderViewModel? = if (proAiEnabled) viewModel() else null
             val workspaceState by viewModel.workspace.collectAsStateWithLifecycle()
 
             PhpStudioTheme(uiThemeMode = workspaceState.editorConfig.appUiThemeMode) {
@@ -83,6 +86,7 @@ class MainActivity : ComponentActivity() {
                 val probeResult by viewModel.remoteProbeResult.collectAsStateWithLifecycle()
 
                 val activeProAiCodeContext = remember(
+                    proAiEnabled,
                     workspaceState.project?.id,
                     workspaceState.project?.name,
                     workspaceState.activeFilePath,
@@ -91,7 +95,7 @@ class MainActivity : ComponentActivity() {
                     logs,
                 ) {
                     val proj = workspaceState.project
-                    if (proj == null) {
+                    if (!proAiEnabled || proj == null) {
                         null
                     } else {
                         ProAiCodeContext(
@@ -158,6 +162,7 @@ class MainActivity : ComponentActivity() {
                                 editorConfig = workspaceState.editorConfig,
                                 serverState = serverState,
                                 isImporting = isImporting,
+                                proAiEnabled = proAiEnabled,
                                 onOpenWorkspace = { id, tab ->
                                     navController.navigate(WorkspaceRoute(id, tab.name))
                                 },
@@ -165,7 +170,7 @@ class MainActivity : ComponentActivity() {
                                     navController.navigate(RemoteServersRoute)
                                 },
                                 onOpenAiBuilder = {
-                                    navController.navigate(AiBuilderRoute)
+                                    if (proAiEnabled) navController.navigate(AiBuilderRoute)
                                 },
                             )
                         }
@@ -184,7 +189,10 @@ class MainActivity : ComponentActivity() {
                                 serverState = serverState,
                                 onBackToProjects = { navController.popBackStack() },
                                 onOpenRemoteManager = { navController.navigate(RemoteServersRoute) },
-                                onOpenAiBuilder = { navController.navigate(AiBuilderRoute) },
+                                onOpenAiBuilder = {
+                                    if (proAiEnabled) navController.navigate(AiBuilderRoute)
+                                },
+                                proAiEnabled = proAiEnabled,
                             )
                         }
 
@@ -198,21 +206,25 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable<AiBuilderRoute> {
-                            AiProjectBuilderScreen(
-                                aiViewModel = aiViewModel,
-                                codeContext = activeProAiCodeContext,
-                                onBack = { navController.popBackStack() },
-                                onInstallGeneratedProject = { generated, targetTab ->
-                                    viewModel.createAiGeneratedProject(
-                                        name = generated.name,
-                                        entryFile = generated.entryFile,
-                                        files = generated.files.map { it.path to it.content },
-                                    ) { newProjectId ->
-                                        navController.navigate(WorkspaceRoute(newProjectId, targetTab.name))
-                                    }
-                                },
-                                onShowMessage = { msg -> viewModel.showToast(msg) },
-                            )
+                            if (proAiEnabled && aiViewModel != null) {
+                                AiProjectBuilderScreen(
+                                    aiViewModel = aiViewModel,
+                                    codeContext = activeProAiCodeContext,
+                                    onBack = { navController.popBackStack() },
+                                    onInstallGeneratedProject = { generated, targetTab ->
+                                        viewModel.createAiGeneratedProject(
+                                            name = generated.name,
+                                            entryFile = generated.entryFile,
+                                            files = generated.files.map { it.path to it.content },
+                                        ) { newProjectId ->
+                                            navController.navigate(WorkspaceRoute(newProjectId, targetTab.name))
+                                        }
+                                    },
+                                    onShowMessage = { msg -> viewModel.showToast(msg) },
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { navController.popBackStack() }
+                            }
                         }
                     }
 

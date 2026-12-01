@@ -94,6 +94,7 @@ fun HomeTemplatesTab(
     onCreateBlank: () -> Unit,
     onSelectTemplate: (StarterTemplate) -> Unit,
     onOpenProAi: () -> Unit,
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -138,7 +139,11 @@ fun HomeTemplatesTab(
                                 color = IdeTextPrimary,
                             )
                             Text(
-                                text = "ابدأ من قالب PHP/SQLite جاهز أو اطلب من ProAi بناء مشروع مخصص",
+                                text = if (proAiEnabled) {
+                                    "ابدأ من قالب PHP/SQLite جاهز أو اطلب من ProAi بناء مشروع مخصص"
+                                } else {
+                                    "ابدأ من قالب PHP/SQLite جاهز أو أنشئ مشروعاً فارغاً من الصفر"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = IdeTextSecondary,
                             )
@@ -158,15 +163,17 @@ fun HomeTemplatesTab(
                             Spacer(Modifier.width(6.dp))
                             Text("مشروع فارغ", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
-                        LiquidGlassSecondaryButton(
-                            onClick = onOpenProAi,
-                            cornerRadius = 16.dp,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("توليد بـ ProAi", color = LiquidRimCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        if (proAiEnabled) {
+                            LiquidGlassSecondaryButton(
+                                onClick = onOpenProAi,
+                                cornerRadius = 16.dp,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("توليد بـ ProAi", color = LiquidRimCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -529,6 +536,7 @@ fun HomeAppSettingsTab(
     onUpdateConfig: ((CodeEditorConfig) -> CodeEditorConfig) -> Unit,
     onToggleLanServer: (Boolean) -> Unit,
     onOpenRemoteServers: () -> Unit,
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
 ) {
     val detectedLanIp = remember { LocalPhpHttpServer.detectLocalLanIpv4() }
 
@@ -762,7 +770,11 @@ fun HomeAppSettingsTab(
                     )
                     AppSettingSwitchRow(
                         title = "فحص الأخطاء الفوري (Live Linter)",
-                        subtitle = "إظهار شريط تنبيه الأخطاء وزر إصلاح ProAi داخل المحرر",
+                        subtitle = if (proAiEnabled) {
+                            "إظهار شريط تنبيه الأخطاء وزر إصلاح ProAi داخل المحرر"
+                        } else {
+                            "إظهار شريط تنبيه الأخطاء والإصلاح الفوري داخل المحرر"
+                        },
                         checked = config.showLiveLinterBar,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(showLiveLinterBar = v) } },
                     )
@@ -829,7 +841,7 @@ fun HomeAppSettingsTab(
                 ) {
                     Column {
                         Text(
-                            text = "professional IDE • ProAi",
+                            text = if (proAiEnabled) "professional IDE • ProAi" else "professional IDE",
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,

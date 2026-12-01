@@ -118,6 +118,7 @@ fun WorkspaceScreen(
     onBackToProjects: () -> Unit,
     onOpenRemoteManager: () -> Unit,
     onOpenAiBuilder: () -> Unit,
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -291,18 +292,20 @@ fun WorkspaceScreen(
                                     }
                                 }
 
-                                LiquidGlassIconButton(
-                                    onClick = onOpenAiBuilder,
-                                    size = 34.dp,
-                                    cornerRadius = 11.dp,
-                                    modifier = Modifier.testTag("workspace_ai_builder_btn"),
-                                ) {
-                                    Icon(
-                                        Icons.Default.AutoAwesome,
-                                        contentDescription = "ProAi",
-                                        tint = LiquidRimCyan,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                if (proAiEnabled) {
+                                    LiquidGlassIconButton(
+                                        onClick = onOpenAiBuilder,
+                                        size = 34.dp,
+                                        cornerRadius = 11.dp,
+                                        modifier = Modifier.testTag("workspace_ai_builder_btn"),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.AutoAwesome,
+                                            contentDescription = "ProAi",
+                                            tint = LiquidRimCyan,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
 
                                 if (isRunningHere) {
@@ -413,6 +416,7 @@ fun WorkspaceScreen(
                                         state = workspaceState,
                                         showPersistentTree = isWide,
                                         errorLines = activeFileErrorLines,
+                                        proAiEnabled = proAiEnabled,
                                     )
                                 }
                                 WorkspaceTab.PREVIEW -> PreviewPane(

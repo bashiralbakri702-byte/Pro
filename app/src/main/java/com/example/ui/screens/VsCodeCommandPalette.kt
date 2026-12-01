@@ -103,14 +103,16 @@ fun VsCodeCommandPaletteDialog(
     onOpenBookmarks: () -> Unit = {},
     onOpenLocalHistory: () -> Unit = {},
     onOpenQuickRepl: () -> Unit = {},
-    onRequestAiFix: () -> Unit = {},
+    onRequestAiFix: (() -> Unit)? = null,
 ) {
     var query by remember { mutableStateOf("") }
 
-    val commands = remember(theme.id) {
-        listOf(
+    val commands = remember(theme.id, onRequestAiFix != null) {
+        listOfNotNull(
             PaletteAction("zen", "وضع التركيز الكامل (Zen Mode)", "إخفاء كل الأشرطة لشاشة كتابة بلا مشتتات", "PRO", Icons.Default.Fullscreen, onToggleZenMode),
-            PaletteAction("ai_fix", "إصلاح أخطاء الكود بالذكاء الاصطناعي (AI Fix)", "تحليل الملف واقتراح إصلاح فوري مع معاينة الفروقات", "AI", Icons.Default.AutoAwesome, onRequestAiFix),
+            onRequestAiFix?.let {
+                PaletteAction("ai_fix", "إصلاح أخطاء الكود بالذكاء الاصطناعي (AI Fix)", "تحليل الملف واقتراح إصلاح فوري مع معاينة الفروقات", "AI", Icons.Default.AutoAwesome, it)
+            },
             PaletteAction("repl", "فتح مختبر PHP السريع (Quick REPL)", "تشغيل وتجربة أكواد PHP فوراً دون تعديل المشروع", "PRO", Icons.Default.PlayCircleOutline, onOpenQuickRepl),
             PaletteAction("history", "سجل الإصدارات المحلي والمقارنة (Local History)", "استعراض اللقطات السابقة واستعادة أي نسخة", "PRO", Icons.Default.History, onOpenLocalHistory),
             PaletteAction("rename", "إعادة تسمية المتغير في كامل الملف (Smart Rename)", "تعديل كل تكرارات المتغير تحت المؤشر دفعة واحدة", "PRO", Icons.Default.DriveFileRenameOutline, onOpenSmartRename),

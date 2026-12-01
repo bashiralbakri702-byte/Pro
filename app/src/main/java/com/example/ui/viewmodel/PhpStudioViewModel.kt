@@ -1850,6 +1850,7 @@ try {
     }
 
     fun requestAiQuickFix() {
+        if (!com.example.AppFeatures.isProAiEnabled) return
         val state = _workspace.value
         val path = state.activeFilePath ?: return
         val code = state.editorText

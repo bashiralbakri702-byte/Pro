@@ -165,6 +165,7 @@ fun ProjectsHubScreen(
     onOpenWorkspace: (String, WorkspaceTab) -> Unit,
     onOpenRemoteServers: () -> Unit,
     onOpenAiBuilder: () -> Unit,
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -258,7 +259,10 @@ fun ProjectsHubScreen(
         HubNavTab.SETTINGS -> Icons.Default.Settings
     }
 
-    val hideBottomNav = activeTab == HubNavTab.PRO_AI && isImeVisible
+    val visibleHubTabs = remember(proAiEnabled) {
+        HubNavTab.entries.filter { proAiEnabled || it != HubNavTab.PRO_AI }
+    }
+    val hideBottomNav = proAiEnabled && activeTab == HubNavTab.PRO_AI && isImeVisible
 
     LiquidGlassBackdrop {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -266,12 +270,13 @@ fun ProjectsHubScreen(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0),
                 topBar = {
-                    if (activeTab != HubNavTab.PRO_AI) {
+                    if (!proAiEnabled || activeTab != HubNavTab.PRO_AI) {
                         HomeLogoTopHeader(
                             activeTab = activeTab,
                             serverState = serverState,
                             onOpenRemoteServers = onOpenRemoteServers,
                             onQuickCreate = { showCreateSheet = true },
+                            proAiEnabled = proAiEnabled,
                         )
                     }
                 },
@@ -330,10 +335,13 @@ fun ProjectsHubScreen(
                                             CenteredShortcutsHubCard(
                                                 serverState = serverState,
                                                 projectCount = projects.size,
+                                                proAiEnabled = proAiEnabled,
                                                 onCreateBlank = { showBlankProjectDialog = true },
                                                 onOpenProjects = { activeTab = HubNavTab.PROJECTS },
                                                 onOpenProAi = {
-                                                    if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                                                    if (proAiEnabled) {
+                                                        if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                                                    }
                                                 },
                                                 onOpenTemplates = { showTemplatesSheet = true },
                                                 onImportFolder = { folderPicker.launch(null) },
@@ -343,13 +351,15 @@ fun ProjectsHubScreen(
                                             )
                                         }
 
-                                        // Compact ProAi Banner Card
-                                        item {
-                                            ProAiHomeBannerCard(
-                                                onOpenProAi = {
-                                                    if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
-                                                },
-                                            )
+                                        // Compact ProAi Banner Card (hidden in No-AI edition)
+                                        if (proAiEnabled) {
+                                            item {
+                                                ProAiHomeBannerCard(
+                                                    onOpenProAi = {
+                                                        if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -464,7 +474,7 @@ fun ProjectsHubScreen(
                                     }
                                 }
 
-                                HubNavTab.PRO_AI -> if (aiViewModel != null) {
+                                HubNavTab.PRO_AI -> if (proAiEnabled && aiViewModel != null) {
                                     AiProjectBuilderScreen(
                                         aiViewModel = aiViewModel,
                                         codeContext = codeContext,
@@ -498,6 +508,7 @@ fun ProjectsHubScreen(
                                     onUpdateConfig = { transform -> viewModel.updateEditorConfig(transform) },
                                     onToggleLanServer = { enabled -> viewModel.toggleLanServerMode(enabled) },
                                     onOpenRemoteServers = onOpenRemoteServers,
+                                    proAiEnabled = proAiEnabled,
                                 )
                             }
                         }
@@ -515,7 +526,7 @@ fun ProjectsHubScreen(
                     .navigationBarsPadding(),
             ) {
                 LiquidGlassFloatingNavBar(
-                    items = HubNavTab.entries.map { tab ->
+                    items = visibleHubTabs.map { tab ->
                         LiquidNavItem(
                             id = tab.name,
                             label = tab.label,
@@ -524,9 +535,9 @@ fun ProjectsHubScreen(
                     },
                     selectedId = activeTab.name,
                     onSelect = { id ->
-                        val target = HubNavTab.entries.firstOrNull { it.name == id } ?: return@LiquidGlassFloatingNavBar
+                        val target = visibleHubTabs.firstOrNull { it.name == id } ?: return@LiquidGlassFloatingNavBar
                         if (target == HubNavTab.PRO_AI && aiViewModel == null) {
-                            onOpenAiBuilder()
+                            if (proAiEnabled) onOpenAiBuilder()
                         } else {
                             activeTab = target
                         }
@@ -557,8 +568,11 @@ fun ProjectsHubScreen(
                     },
                     onOpenProAi = {
                         showTemplatesSheet = false
-                        if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                        if (proAiEnabled) {
+                            if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                        }
                     },
+                    proAiEnabled = proAiEnabled,
                 )
             }
         }
@@ -586,43 +600,45 @@ fun ProjectsHubScreen(
                     color = IdeTextPrimary,
                 )
 
-                LiquidGlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sheet_ai_builder_btn"),
-                    cornerRadius = 22.dp,
-                    isHighlighted = true,
-                    onClick = {
-                        showCreateSheet = false
-                        if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                if (proAiEnabled) {
+                    LiquidGlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sheet_ai_builder_btn"),
+                        cornerRadius = 22.dp,
+                        isHighlighted = true,
+                        onClick = {
+                            showCreateSheet = false
+                            if (aiViewModel != null) activeTab = HubNavTab.PRO_AI else onOpenAiBuilder()
+                        },
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .liquidGlassSlab(
-                                    cornerRadius = 14.dp,
-                                    fillColor = LiquidGlassFillDense,
-                                    rimWidth = 1.dp,
-                                    rimAlpha = 0.85f,
-                                    elevation = 4.dp,
-                                ),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(20.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("إنشاء مشروع تلقائياً بواسطة ProAi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = IdeTextPrimary)
-                            Text(
-                                "اطلب أي مشروع PHP وسيولّد ProAi جميع ملفاته لتشغيلها أو تعديلها مباشرة",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = IdeTextSecondary,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .liquidGlassSlab(
+                                        cornerRadius = 14.dp,
+                                        fillColor = LiquidGlassFillDense,
+                                        rimWidth = 1.dp,
+                                        rimAlpha = 0.85f,
+                                        elevation = 4.dp,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(20.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("إنشاء مشروع تلقائياً بواسطة ProAi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = IdeTextPrimary)
+                                Text(
+                                    "اطلب أي مشروع PHP وسيولّد ProAi جميع ملفاته لتشغيلها أو تعديلها مباشرة",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IdeTextSecondary,
+                                )
+                            }
                         }
                     }
                 }
@@ -911,6 +927,7 @@ private fun HomeLogoTopHeader(
     serverState: ServerRuntimeState,
     onOpenRemoteServers: () -> Unit,
     onQuickCreate: () -> Unit,
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
 ) {
     val isRunning = serverState is ServerRuntimeState.Running
 
@@ -1004,7 +1021,7 @@ private fun HomeLogoTopHeader(
                                 if (isRunning && serverState is ServerRuntimeState.Running) {
                                     "خادم نشط :${serverState.port}"
                                 } else {
-                                    "PHP 8.3 • SQLite • ProAi"
+                                    if (proAiEnabled) "PHP 8.3 • SQLite • ProAi" else "PHP 8.3 • SQLite • IDE"
                                 }
                             } else {
                                 activeTab.label
@@ -1044,6 +1061,7 @@ private fun HomeLogoTopHeader(
 private fun CenteredShortcutsHubCard(
     serverState: ServerRuntimeState,
     projectCount: Int,
+    proAiEnabled: Boolean = com.example.AppFeatures.isProAiEnabled,
     onCreateBlank: () -> Unit,
     onOpenProjects: () -> Unit,
     onOpenProAi: () -> Unit,
@@ -1113,13 +1131,23 @@ private fun CenteredShortcutsHubCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ShortcutGridTile(
-                    icon = Icons.Default.AutoAwesome,
-                    label = "ProAi",
-                    accent = LiquidRimCyan,
-                    onClick = onOpenProAi,
-                    modifier = Modifier.weight(1f).testTag("open_ai_builder_btn"),
-                )
+                if (proAiEnabled) {
+                    ShortcutGridTile(
+                        icon = Icons.Default.AutoAwesome,
+                        label = "ProAi",
+                        accent = LiquidRimCyan,
+                        onClick = onOpenProAi,
+                        modifier = Modifier.weight(1f).testTag("open_ai_builder_btn"),
+                    )
+                } else {
+                    ShortcutGridTile(
+                        icon = Icons.Default.Folder,
+                        label = "المشاريع",
+                        accent = LiquidRimCyan,
+                        onClick = onOpenProjects,
+                        modifier = Modifier.weight(1f).testTag("hero_open_projects_tile_btn"),
+                    )
+                }
                 ShortcutGridTile(
                     icon = Icons.Default.DashboardCustomize,
                     label = "القوالب",
