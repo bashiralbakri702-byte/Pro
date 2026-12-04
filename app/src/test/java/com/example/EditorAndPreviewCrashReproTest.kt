@@ -23,7 +23,7 @@ import com.example.data.local.BlankProjectStarter
 import com.example.php.engine.PhpHttpRequest
 import com.example.php.engine.PhpInterpreter
 import com.example.php.engine.ServerRuntimeState
-import com.example.ui.editor.CodeEditorConfig
+import com.example.ui./*  */editor.CodeEditorConfig
 import com.example.ui.editor.CodeEditorView
 import com.example.ui.editor.CodeIntelligenceEngine
 import com.example.ui.editor.CodeLanguage

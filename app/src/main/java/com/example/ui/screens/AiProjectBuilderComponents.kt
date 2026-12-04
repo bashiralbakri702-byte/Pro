@@ -39,13 +39,17 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,6 +84,7 @@ import com.example.ai.AiChatMessage
 import com.example.ai.AiProjectBuilderViewModel
 import com.example.ai.AiTurnIntent
 import com.example.ai.ChatRole
+import com.example.ai.ConnectionFailureStage
 import com.example.ai.ConnectionHealthState
 import com.example.ai.ConnectionStatus
 import com.example.ai.GeneratedPhpProject
@@ -182,8 +187,14 @@ fun ConnectionDiagnosticsBanner(
     visible: Boolean,
     health: ConnectionHealthState,
     onRetest: () -> Unit,
+    onOpenConnectionSettings: () -> Unit,
+    onCopyTechnicalError: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var expandTechnicalError by remember(health.technicalErrorDetail) {
+        mutableStateOf(health.status == ConnectionStatus.ERROR || health.status == ConnectionStatus.OFFLINE)
+    }
+
     AnimatedVisibility(visible = visible) {
         val accent = when (health.status) {
             ConnectionStatus.FAST -> ServerEmerald
@@ -210,6 +221,7 @@ fun ConnectionDiagnosticsBanner(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Speed,
@@ -222,6 +234,8 @@ fun ConnectionDiagnosticsBanner(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = IdeTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -249,12 +263,186 @@ fun ConnectionDiagnosticsBanner(
                     }
                 }
 
+                // Stage, Provider & VPN Badges Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (health.failureStage != ConnectionFailureStage.NONE) {
+                        Surface(
+                            color = LogError.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(100.dp),
+                            border = BorderStroke(0.8.dp, LogError.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("ai_failure_stage_badge"),
+                        ) {
+                            Text(
+                                text = "المرحلة: ${health.failureStage.arabicLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LogError,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        color = LiquidGlassRecessed,
+                        shape = RoundedCornerShape(100.dp),
+                        border = BorderStroke(0.8.dp, Color(0x449FB2D9)),
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = health.providerLabel,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 9.5.sp,
+                                color = IdeTextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    if (health.vpnActive) {
+                        Surface(
+                            color = StatusAmber.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(100.dp),
+                            border = BorderStroke(0.8.dp, StatusAmber.copy(alpha = 0.5f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(Icons.Default.VpnLock, contentDescription = null, tint = StatusAmber, modifier = Modifier.size(11.dp))
+                                Text(
+                                    text = "VPN نشط",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = StatusAmber,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 health.detailMessage?.let { detail ->
                     Text(
                         text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = IdeTextSecondary,
                     )
+                }
+
+                // Expandable Monospace Technical Error Box
+                val technicalDetail = health.technicalErrorDetail
+                if (!technicalDetail.isNullOrBlank()) {
+                    Surface(
+                        color = LiquidGlassRecessed,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, LogError.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_technical_error_box"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { expandTechnicalError = !expandTechnicalError },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = LogError,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "تفاصيل الخطأ التقني",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LogError,
+                                    )
+                                    Icon(
+                                        imageVector = if (expandTechnicalError) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (expandTechnicalError) "طي التفاصيل" else "عرض التفاصيل",
+                                        tint = IdeTextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onCopyTechnicalError(technicalDetail) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("ai_copy_technical_error_btn"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = "نسخ الخطأ التقني",
+                                        tint = LiquidRimCyan,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("نسخ", color = LiquidRimCyan, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            AnimatedVisibility(visible = expandTechnicalError) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = technicalDetail,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.5.sp,
+                                        color = IdeTextPrimary.copy(alpha = 0.9f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 130.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Connection Settings Quick Action Button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LiquidGlassSecondaryButton(
+                        onClick = onOpenConnectionSettings,
+                        cornerRadius = 13.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_connection_settings_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = null,
+                            tint = LiquidRimCyan,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "إعدادات الاتصال و App Check",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = IdeTextPrimary,
+                        )
+                    }
                 }
 
                 Row(

@@ -9,10 +9,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -66,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -143,7 +148,10 @@ fun WorkspaceScreen(
         viewModel.openWorkspace(projectId, initialTab)
     }
 
+    val scrollNavController = rememberWorkspaceScrollNavController()
+
     LaunchedEffect(workspaceState.activeTab) {
+        scrollNavController.resetForTabChange()
         if (workspaceState.activeTab != WorkspaceTab.EDITOR) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
@@ -154,6 +162,7 @@ fun WorkspaceScreen(
     }
 
     val inZenEditor = workspaceState.isZenMode && workspaceState.activeTab == WorkspaceTab.EDITOR
+    val isActiveSqlFile = workspaceState.activeFilePath?.endsWith(".sql", ignoreCase = true) == true
 
     BackHandler {
         if (inZenEditor) {
@@ -334,7 +343,12 @@ fun WorkspaceScreen(
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("تشغيل", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                    Text(
+                                        text = if (isActiveSqlFile) "تشغيل SQL" else "تشغيل",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                    )
                                 }
                             }
                         }
@@ -380,7 +394,12 @@ fun WorkspaceScreen(
                         )
                     }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .nestedScroll(scrollNavController.nestedScrollConnection),
+                    ) {
                         AnimatedContent(
                             targetState = workspaceState.activeTab,
                             transitionSpec = {
@@ -427,6 +446,16 @@ fun WorkspaceScreen(
                                     onNavigateUrl = { viewModel.updatePreviewUrl(it) },
                                     onReload = { viewModel.reloadPreview() },
                                     onStartServer = { viewModel.saveAndRun() },
+                                    onSelectPreviewMode = { viewModel.setPreviewMode(it) },
+                                    onSelectSqliteFile = { viewModel.selectSqliteFile(it) },
+                                    onCreateSqliteDb = { name, preset -> viewModel.createNewSqliteDatabaseWithPreset(name, preset) },
+                                    onRunActiveSql = { viewModel.runActiveSqlFileAndPreview(switchToPreview = true) },
+                                    onQuickPreviewTable = { viewModel.quickPreviewSqliteTable(it) },
+                                    onOpenSqlEditorFile = { viewModel.openOrCreateSqlScriptFile() },
+                                    onOpenDatabaseManager = { viewModel.selectTab(WorkspaceTab.DATABASE) },
+                                    onWebViewScroll = { scrollY, oldScrollY ->
+                                        scrollNavController.onWebViewScroll(scrollY, oldScrollY)
+                                    },
                                 )
                                 WorkspaceTab.CONSOLE -> ConsolePane(
                                     logs = logs,
@@ -475,11 +504,19 @@ fun WorkspaceScreen(
                 }
             }
 
-            // Truly Floating Workspace Liquid Glass Navigation Bar detached over content
+            val baseBarAllowed = !inZenEditor && !isWide && !hideBottomBarForKeyboard
+
+            // Truly Floating Workspace Liquid Glass Navigation Bar — auto-hides on scroll down, reveals on scroll up
             AnimatedVisibility(
-                visible = !inZenEditor && !isWide && !hideBottomBarForKeyboard,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(140)),
+                visible = baseBarAllowed && scrollNavController.isNavVisible,
+                enter = slideInVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it + 56 },
+                ) + fadeIn(tween(190)),
+                exit = slideOutVertically(
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it + 56 },
+                ) + fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding(),
@@ -499,6 +536,52 @@ fun WorkspaceScreen(
                     },
                     modifier = Modifier.testTag("workspace_floating_nav_bar"),
                 )
+            }
+
+            // Compact bottom reveal pill shown when nav bar is auto-hidden by scroll
+            AnimatedVisibility(
+                visible = baseBarAllowed && !scrollNavController.isNavVisible,
+                enter = slideInVertically(
+                    animationSpec = tween(200),
+                    initialOffsetY = { it + 24 },
+                ) + fadeIn(tween(180)),
+                exit = slideOutVertically(
+                    animationSpec = tween(160),
+                    targetOffsetY = { it + 24 },
+                ) + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 8.dp),
+            ) {
+                Surface(
+                    color = LiquidGlassFillHeavy.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(100.dp),
+                    border = BorderStroke(1.dp, LiquidRimCyan.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable { scrollNavController.show() }
+                        .testTag("workspace_nav_reveal_handle"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowUp,
+                            contentDescription = "إظهار شريط التنقل",
+                            tint = LiquidRimCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = workspaceState.activeTab.label,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = IdeTextPrimary,
+                        )
+                    }
+                }
             }
         }
     }

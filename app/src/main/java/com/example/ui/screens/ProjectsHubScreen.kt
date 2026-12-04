@@ -348,6 +348,23 @@ fun ProjectsHubScreen(
                                                 onImportZip = { zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
                                                 onOpenBackup = { activeTab = HubNavTab.BACKUP },
                                                 onOpenRemoteServers = onOpenRemoteServers,
+                                                onOpenSqlEnvironment = {
+                                                    val existingSqlProject = projects.firstOrNull {
+                                                        it.entryFile.endsWith(".sql", ignoreCase = true)
+                                                    }
+                                                    if (existingSqlProject != null) {
+                                                        onOpenWorkspace(existingSqlProject.id, WorkspaceTab.EDITOR)
+                                                    } else {
+                                                        val suggestedPort = 8080 + (projects.size % 50)
+                                                        viewModel.createBlankProject(
+                                                            name = "بيئة SQL المحلية",
+                                                            starter = BlankProjectStarter.SQL_PLAYGROUND,
+                                                            port = suggestedPort,
+                                                        ) { id ->
+                                                            onOpenWorkspace(id, WorkspaceTab.EDITOR)
+                                                        }
+                                                    }
+                                                },
                                             )
                                         }
 
@@ -675,7 +692,54 @@ fun ProjectsHubScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("مشروع فارغ من الصفر", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = IdeTextPrimary)
                             Text(
-                                "ابدأ بمجلد فارغ تماماً أو ملف index.php / index.html نظيف",
+                                "ابدأ بمجلد فارغ تماماً أو ملف index.php / index.html / queries.sql",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = IdeTextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                LiquidGlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sheet_sql_playground_btn"),
+                    cornerRadius = 22.dp,
+                    onClick = {
+                        showCreateSheet = false
+                        val suggestedPort = 8080 + (projects.size % 50)
+                        viewModel.createBlankProject(
+                            name = "بيئة SQL المحلية",
+                            starter = BlankProjectStarter.SQL_PLAYGROUND,
+                            port = suggestedPort,
+                        ) { id ->
+                            onOpenWorkspace(id, WorkspaceTab.EDITOR)
+                        }
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .liquidGlassSlab(
+                                    cornerRadius = 14.dp,
+                                    fillColor = LiquidGlassFillDense,
+                                    rimWidth = 1.dp,
+                                    rimAlpha = 0.8f,
+                                    elevation = 4.dp,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Storage, contentDescription = null, tint = ServerEmerald, modifier = Modifier.size(20.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("بيئة قواعد بيانات SQL محلية", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = IdeTextPrimary)
+                            Text(
+                                "محرر أكواد SQL مع قاعدة SQLite محلية ومعاينة فورية للجداول والنتائج",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = IdeTextSecondary,
                             )
@@ -743,6 +807,7 @@ fun ProjectsHubScreen(
                                     StarterTemplate.PHP_FULLSTACK_MVC -> Icons.Default.FolderOpen
                                     StarterTemplate.HTML_CSS_JS_SITE -> Icons.Default.Code
                                     StarterTemplate.LANDING_PAGE -> Icons.Default.PlayArrow
+                                    StarterTemplate.SQL_LOCAL_LAB -> Icons.Default.Storage
                                 },
                                 contentDescription = null,
                                 tint = LiquidRimCyan,
@@ -1070,6 +1135,7 @@ private fun CenteredShortcutsHubCard(
     onImportZip: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenRemoteServers: () -> Unit,
+    onOpenSqlEnvironment: () -> Unit,
 ) {
     val isRunning = serverState is ServerRuntimeState.Running
     LiquidGlassCard(
@@ -1124,6 +1190,20 @@ private fun CenteredShortcutsHubCard(
                 Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("إنشاء مشروع فارغ من الصفر", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+
+            // Direct 1-Tap Local SQL Database Environment CTA (SQL Code Editor + Live SQL Preview)
+            LiquidGlassSecondaryButton(
+                onClick = onOpenSqlEnvironment,
+                cornerRadius = 16.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("hero_open_sql_env_btn"),
+            ) {
+                Icon(Icons.Default.Storage, contentDescription = null, tint = ServerEmerald, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("بيئة قواعد بيانات SQL المحلية (محرر + معاينة)", color = ServerEmerald, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
             }
 
             // 2x3 Interactive Shortcut Grid centered neatly in the Home Screen

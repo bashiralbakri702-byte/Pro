@@ -44,9 +44,11 @@ import com.example.ui.sqlite.SqliteInspectorHelper
 import com.example.ui.sqlite.SqliteQueryHistoryEntry
 import com.example.ui.sqlite.SqliteQueryHistoryStore
 import com.example.ui.sqlite.SqliteQueryResult
+import com.example.ui.sqlite.SqlScriptExecutionPreview
 import com.example.ui.sqlite.SqliteStarterPreset
 import com.example.ui.sqlite.SqliteTableInfo
 import com.example.ui.sqlite.SqliteTablePage
+import com.example.ui.sqlite.WorkspacePreviewMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -123,6 +125,9 @@ data class WorkspaceUiState(
     val targetScrollLine: Int? = null,
     val previewUrl: String = "",
     val previewReloadNonce: Int = 0,
+    val previewMode: WorkspacePreviewMode = WorkspacePreviewMode.WEB,
+    val sqlScriptPreview: SqlScriptExecutionPreview? = null,
+    val isSqlPreviewRunning: Boolean = false,
     val sqliteFiles: List<String> = emptyList(),
     val selectedSqliteFile: String? = null,
     val sqliteDbSummary: SqliteDatabaseSummary? = null,
@@ -337,6 +342,15 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 emptySet()
             }
 
+            val initialPreviewMode = if (
+                loaded.entryFile.endsWith(".sql", ignoreCase = true) ||
+                firstFile?.endsWith(".sql", ignoreCase = true) == true
+            ) {
+                WorkspacePreviewMode.SQL
+            } else {
+                WorkspacePreviewMode.WEB
+            }
+
             _workspace.value = WorkspaceUiState(
                 project = loaded,
                 activeTab = initialTab,
@@ -349,6 +363,7 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 autoSaveStatus = AutoSaveStatus.Saved(System.currentTimeMillis()),
                 bookmarkedLines = initialBookmarks,
                 editorConfig = editorPrefs.loadConfig(),
+                previewMode = initialPreviewMode,
             )
 
             if (firstFile != null) {
@@ -820,7 +835,15 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun saveAndRun() {
-        val project = _workspace.value.project ?: return
+        val state = _workspace.value
+        val project = state.project ?: return
+        val activePath = state.activeFilePath
+        if (activePath?.endsWith(".sql", ignoreCase = true) == true ||
+            (activePath == null && project.entryFile.endsWith(".sql", ignoreCase = true))
+        ) {
+            runActiveSqlFileAndPreview(switchToPreview = true)
+            return
+        }
         viewModelScope.launch {
             saveAllOpenFilesSuspend(showToast = false)
             repository.touchLastRun(project)
@@ -836,6 +859,7 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 _workspace.update {
                     it.copy(
                         activeTab = WorkspaceTab.PREVIEW,
+                        previewMode = WorkspacePreviewMode.WEB,
                         previewUrl = url.ifBlank { it.previewUrl },
                         previewReloadNonce = it.previewReloadNonce + 1,
                     )
@@ -1636,6 +1660,176 @@ class PhpStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
             loadSqliteTables(dbFile, relDb)
+        }
+    }
+
+    fun setPreviewMode(mode: WorkspacePreviewMode) {
+        _workspace.update { it.copy(previewMode = mode) }
+    }
+
+    /**
+     * Saves open files, guarantees a local SQLite database exists (creating local.db if needed),
+     * executes the SQL script in full (capturing all result sets and DDL/DML confirmations),
+     * records history, refreshes live tables, and displays the Live SQL Preview.
+     */
+    fun runActiveSqlFileAndPreview(
+        overrideSql: String? = null,
+        sourceLabelOverride: String? = null,
+        switchToPreview: Boolean = true,
+    ) {
+        val state = _workspace.value
+        val project = state.project ?: return
+        viewModelScope.launch {
+            saveAllOpenFilesSuspend(showToast = false)
+            _workspace.update {
+                it.copy(
+                    isSqlPreviewRunning = true,
+                    previewMode = WorkspacePreviewMode.SQL,
+                    activeTab = if (switchToPreview) WorkspaceTab.PREVIEW else it.activeTab,
+                )
+            }
+
+            // Resolve or auto-create a local SQLite database inside the project
+            var relDb = _workspace.value.selectedSqliteFile
+                ?: _workspace.value.sqliteFiles.firstOrNull()
+            var createdNewDb = false
+            if (relDb == null) {
+                relDb = "local.db"
+                val newDbFile = storage.resolveSafeChildPath(project.rootPath, relDb)
+                if (newDbFile != null && !newDbFile.exists()) {
+                    SqliteInspectorHelper.createDatabase(newDbFile)
+                    createdNewDb = true
+                }
+            }
+
+            val dbFile = storage.resolveSafeChildPath(project.rootPath, relDb)
+            if (dbFile == null) {
+                _workspace.update { it.copy(isSqlPreviewRunning = false) }
+                _toastEvents.tryEmit("تعذر تحديد ملف قاعدة البيانات المحلية")
+                return@launch
+            }
+
+            val cur = _workspace.value
+            val activeSqlFile = cur.activeFilePath?.takeIf { it.endsWith(".sql", ignoreCase = true) }
+            val fallbackSqlFile = cur.fileTree.firstOrNull {
+                !it.isDirectory && it.relativePath.endsWith(".sql", ignoreCase = true)
+            }?.relativePath
+
+            val resolvedSourceLabel = sourceLabelOverride
+                ?: activeSqlFile
+                ?: fallbackSqlFile
+                ?: "SQL Studio"
+
+            val resolvedSql = overrideSql ?: when {
+                activeSqlFile != null -> cur.editorText
+                fallbackSqlFile != null -> storage.readFileText(project.rootPath, fallbackSqlFile)
+                cur.sqlInput.isNotBlank() -> cur.sqlInput
+                else -> "SELECT name, type FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;"
+            }
+
+            val preview = SqliteInspectorHelper.executeSqlScript(
+                dbFile = dbFile,
+                sql = resolvedSql,
+                sourceLabel = resolvedSourceLabel,
+                dbRelativePath = relDb,
+            )
+
+            val summaryMsg = if (preview.hasErrors) {
+                preview.statements.firstOrNull { it.isError }?.message ?: "خطأ في تنفيذ SQL"
+            } else {
+                "تم تنفيذ ${preview.statements.size} أمر (${preview.resultSetCount} نتائج)"
+            }
+            val histItem = SqliteQueryHistoryEntry(
+                query = resolvedSql.trim(),
+                isPdo = false,
+                isError = preview.hasErrors,
+                durationMs = preview.totalDurationMs,
+                summary = summaryMsg,
+                dbFile = relDb,
+            )
+            val updatedHistory = sqliteHistoryStore.recordQuery(project.id, relDb, histItem)
+
+            val updatedDbFiles = if (relDb in _workspace.value.sqliteFiles) {
+                _workspace.value.sqliteFiles
+            } else {
+                (_workspace.value.sqliteFiles + relDb).distinct()
+            }
+
+            _workspace.update {
+                it.copy(
+                    isSqlPreviewRunning = false,
+                    sqliteFiles = updatedDbFiles,
+                    selectedSqliteFile = relDb,
+                    sqlScriptPreview = preview,
+                    sqliteQueryHistory = updatedHistory,
+                    previewMode = WorkspacePreviewMode.SQL,
+                )
+            }
+
+            if (createdNewDb) {
+                refreshFileTree(project)
+            }
+            loadSqliteTables(dbFile, relDb)
+        }
+    }
+
+    fun quickPreviewSqliteTable(tableName: String) {
+        if (!SqliteInspectorHelper.isValidIdentifier(tableName)) return
+        val quoted = SqliteInspectorHelper.quoteIdentifier(tableName)
+        runActiveSqlFileAndPreview(
+            overrideSql = "SELECT * FROM $quoted LIMIT 50;",
+            sourceLabelOverride = "معاينة جدول $tableName",
+            switchToPreview = true,
+        )
+    }
+
+    fun openOrCreateSqlScriptFile() {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val existingSql = state.activeFilePath?.takeIf { it.endsWith(".sql", ignoreCase = true) }
+            ?: state.fileTree.firstOrNull { !it.isDirectory && it.relativePath.endsWith(".sql", ignoreCase = true) }?.relativePath
+
+        if (existingSql != null) {
+            openFileInEditor(existingSql)
+            return
+        }
+
+        val targetPath = "queries.sql"
+        val starterSql = """-- ملف استعلامات SQL المحلي
+-- اضغط «تشغيل» لتنفيذ الاستعلامات ومعاينة النتائج مباشرة
+
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO notes (title, body) VALUES ('أول ملاحظة محلية', 'تم التنفيذ بنجاح داخل SQLite المحلي');
+
+SELECT * FROM notes ORDER BY id DESC LIMIT 25;
+""".trimIndent() + "\n"
+
+        if (storage.writeFileText(project.rootPath, targetPath, starterSql)) {
+            refreshFileTree(project)
+            openFileInEditor(targetPath)
+            _toastEvents.tryEmit("تم إنشاء $targetPath وفتحه في محرر SQL")
+        }
+    }
+
+    fun saveCurrentSqlQueryAsFile() {
+        val state = _workspace.value
+        val project = state.project ?: return
+        val sqlText = state.sqlInput.trim()
+        if (sqlText.isEmpty()) {
+            _toastEvents.tryEmit("أدخل استعلام SQL أولاً قبل الحفظ")
+            return
+        }
+        val targetPath = "queries.sql"
+        if (storage.writeFileText(project.rootPath, targetPath, "$sqlText\n")) {
+            refreshFileTree(project)
+            openFileInEditor(targetPath)
+            _toastEvents.tryEmit("تم حفظ الاستعلام في $targetPath وفتحه في المحرر")
         }
     }
 

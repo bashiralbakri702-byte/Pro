@@ -50,6 +50,11 @@ enum class BlankProjectStarter(
         subtitle = "ملف HTML فارغ جاهز للكتابة من الصفر أو باستخدام Emmet (!)",
         entryFile = "index.html",
     ),
+    SQL_PLAYGROUND(
+        title = "بيئة قواعد بيانات SQL محلية",
+        subtitle = "محرر SQL مع قاعدة SQLite محلية (local.db) ومعاينة فورية للجداول والنتائج",
+        entryFile = "queries.sql",
+    ),
 }
 
 class ProjectStorageManager(private val context: Context) {
@@ -74,6 +79,36 @@ class ProjectStorageManager(private val context: Context) {
             BlankProjectStarter.EMPTY_FOLDER -> Unit
             BlankProjectStarter.BLANK_PHP -> File(rootDir, "index.php").writeText("<?php\n\n")
             BlankProjectStarter.BLANK_HTML -> File(rootDir, "index.html").writeText("")
+            BlankProjectStarter.SQL_PLAYGROUND -> {
+                val dbFile = File(rootDir, "local.db")
+                com.example.ui.sqlite.SqliteInspectorHelper.createDatabaseWithPreset(
+                    dbFile,
+                    com.example.ui.sqlite.SqliteStarterPreset.SHOP_PRODUCTS,
+                )
+                File(rootDir, "queries.sql").writeText(
+                    """-- بيئة قواعد بيانات SQLite المحلية (local.db)
+-- اضغط «تشغيل» أو «معاينة SQL» لتنفيذ الأوامر وعرض الجداول فوراً
+
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    city TEXT DEFAULT 'الرياض',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO customers (full_name, city)
+SELECT 'سارة المطورة', 'الرياض'
+WHERE NOT EXISTS (SELECT 1 FROM customers WHERE full_name = 'سارة المطورة');
+
+SELECT p.id, p.name AS product, c.name AS category, p.price, p.stock
+FROM products p
+LEFT JOIN categories c ON c.id = p.category_id
+ORDER BY p.price DESC;
+
+SELECT * FROM customers ORDER BY id DESC LIMIT 20;
+""".trimIndent() + "\n",
+                )
+            }
         }
         val count = countFiles(rootDir)
         PhpProjectEntity(

@@ -44,6 +44,12 @@ enum class StarterTemplate(
         defaultName = "صفحة هبوط",
         entryFile = "index.html",
     ),
+    SQL_LOCAL_LAB(
+        title = "مختبر قواعد بيانات SQL المحلي",
+        subtitle = "محرر SQL متكامل مع قاعدة SQLite محلية وجداول علاقات واستعلامات جاهزة للمعاينة",
+        defaultName = "مختبر SQL المحلي",
+        entryFile = "queries.sql",
+    ),
 }
 
 object ProjectTemplates {
@@ -56,6 +62,7 @@ object ProjectTemplates {
             StarterTemplate.PHP_FULLSTACK_MVC -> writePhpFullStackTemplate(rootDir)
             StarterTemplate.HTML_CSS_JS_SITE -> writeHtmlCssJsTemplate(rootDir)
             StarterTemplate.LANDING_PAGE -> writeLandingPageTemplate(rootDir)
+            StarterTemplate.SQL_LOCAL_LAB -> writeSqlLocalLabTemplate(rootDir)
         }
     }
 
@@ -616,6 +623,64 @@ header { display: flex; justify-content: space-between; align-items: center; pad
 </body>
 </html>
 """.trimIndent(),
+        )
+    }
+
+    private fun writeSqlLocalLabTemplate(rootDir: File) {
+        val dbFile = File(rootDir, "local.db")
+        runCatching {
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY or
+                    android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { db ->
+                db.execSQL("PRAGMA foreign_keys = ON;")
+                com.example.ui.sqlite.SqliteStarterPreset.BLOG_USERS.starterSqlStatements.forEach {
+                    db.execSQL(it)
+                }
+            }
+        }
+
+        writeFile(
+            rootDir,
+            "schema.sql",
+            """-- مخطط قاعدة البيانات المحلية (local.db)
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    role TEXT DEFAULT 'member',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT,
+    published INTEGER DEFAULT 1,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+""".trimIndent() + "\n",
+        )
+
+        writeFile(
+            rootDir,
+            "queries.sql",
+            """-- مختبر SQL المحلي — اكتب استعلاماتك واضغط «تشغيل» لمعاينة النتائج مباشرة
+SELECT u.id, u.name, u.email, u.role, COUNT(p.id) AS posts_count
+FROM users u
+LEFT JOIN posts p ON p.user_id = u.id
+GROUP BY u.id
+ORDER BY u.id ASC;
+
+SELECT p.id, p.title, u.name AS author, p.created_at
+FROM posts p
+INNER JOIN users u ON u.id = p.user_id
+ORDER BY p.id DESC;
+""".trimIndent() + "\n",
         )
     }
 }

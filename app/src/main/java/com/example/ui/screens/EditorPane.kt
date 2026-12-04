@@ -54,8 +54,10 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -132,9 +134,11 @@ import com.example.ui.theme.LiquidGlassTextField
 import com.example.ui.theme.LiquidRimBlue
 import com.example.ui.theme.LiquidRimCyan
 import com.example.ui.theme.LiquidRimViolet
+import com.example.ui.sqlite.SqliteInspectorHelper
 import com.example.ui.theme.LogError
 import com.example.ui.theme.ServerEmerald
 import com.example.ui.viewmodel.PhpStudioViewModel
+import com.example.ui.viewmodel.WorkspaceTab
 import com.example.ui.viewmodel.WorkspaceUiState
 
 private fun isLanguagePackEnabled(language: CodeLanguage, enabled: Set<EditorExtensionId>): Boolean = when (language) {
@@ -861,6 +865,29 @@ fun EditorPane(
                         }
                     }
                 } else {
+                    if (language == CodeLanguage.SQL) {
+                        SqlEditorQuickBar(
+                            activeDbName = state.selectedSqliteFile ?: "local.db",
+                            onRunSqlPreview = { viewModel.runActiveSqlFileAndPreview(switchToPreview = true) },
+                            onOpenDbManager = { viewModel.selectTab(WorkspaceTab.DATABASE) },
+                            onFormatSql = {
+                                val formatted = SqliteInspectorHelper.formatSqlScript(tfv.text)
+                                tfv = TextFieldValue(formatted, TextRange(formatted.length))
+                                viewModel.onEditorTextChange(formatted)
+                                viewModel.showToast("تم تنسيق كود SQL")
+                            },
+                            onInsertKeyword = { kw ->
+                                val start = tfv.selection.start.coerceIn(0, tfv.text.length)
+                                val end = tfv.selection.end.coerceIn(start, tfv.text.length)
+                                val updated = tfv.text.substring(0, start) + kw + tfv.text.substring(end)
+                                val nextCursor = start + kw.length
+                                tfv = TextFieldValue(updated, TextRange(nextCursor))
+                                viewModel.onEditorTextChange(updated)
+                            },
+                        )
+                        HorizontalDivider(color = theme.border)
+                    }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)

@@ -55,7 +55,9 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TabletMac
+import androidx.compose.material.icons.filled.Web
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.HorizontalDivider
@@ -107,6 +109,8 @@ import com.example.ui.theme.LiquidGlassTopBarContainer
 import com.example.ui.theme.LiquidRimCyan
 import com.example.ui.theme.LiquidRimViolet
 import com.example.ui.theme.LogError
+import com.example.ui.sqlite.SqliteStarterPreset
+import com.example.ui.sqlite.WorkspacePreviewMode
 import com.example.ui.theme.ServerEmerald
 import com.example.ui.viewmodel.WorkspaceUiState
 import org.json.JSONArray
@@ -181,12 +185,21 @@ fun PreviewPane(
     onNavigateUrl: (String) -> Unit,
     onReload: () -> Unit,
     onStartServer: () -> Unit,
+    onSelectPreviewMode: (WorkspacePreviewMode) -> Unit = {},
+    onSelectSqliteFile: (String) -> Unit = {},
+    onCreateSqliteDb: (String, SqliteStarterPreset) -> Unit = { _, _ -> },
+    onRunActiveSql: () -> Unit = {},
+    onQuickPreviewTable: (String) -> Unit = {},
+    onOpenSqlEditorFile: () -> Unit = {},
+    onOpenDatabaseManager: () -> Unit = {},
+    onWebViewScroll: (scrollY: Int, oldScrollY: Int) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
+    var showCreateSqlDbDialog by remember { mutableStateOf(false) }
     var urlBarText by remember(state.previewUrl) { mutableStateOf(state.previewUrl) }
     var progress by remember { mutableIntStateOf(100) }
     var viewportMode by remember { mutableStateOf(PreviewViewportMode.MOBILE) }
@@ -264,6 +277,86 @@ fun PreviewPane(
             .fillMaxSize()
             .background(Color.Transparent),
     ) {
+        // Dual-Mode Preview Switcher: Web Preview (PHP/HTML) | SQL Live Preview (Local SQLite)
+        Surface(
+            color = LiquidGlassFillHeavy.copy(alpha = 0.72f),
+            border = BorderStroke(0.6.dp, Color(0x285CCBFF)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WorkspacePreviewMode.entries.forEach { mode ->
+                    val selected = state.previewMode == mode
+                    val accent = if (mode == WorkspacePreviewMode.SQL) ServerEmerald else LiquidRimCyan
+                    val icon = if (mode == WorkspacePreviewMode.SQL) Icons.Default.Storage else Icons.Default.Web
+                    val tag = if (mode == WorkspacePreviewMode.SQL) "preview_mode_sql_btn" else "preview_mode_web_btn"
+                    Surface(
+                        color = if (selected) accent.copy(alpha = 0.22f) else LiquidGlassFillClear,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            if (selected) 1.2.dp else 0.8.dp,
+                            if (selected) accent else Color(0x309FB2D9),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectPreviewMode(mode) }
+                            .testTag(tag),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) accent else IdeTextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = mode.label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) IdeTextPrimary else IdeTextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.previewMode == WorkspacePreviewMode.SQL) {
+            SqlLivePreviewPane(
+                state = state,
+                onSelectDbFile = onSelectSqliteFile,
+                onCreateLocalDb = { showCreateSqlDbDialog = true },
+                onRunActiveSql = onRunActiveSql,
+                onQuickPreviewTable = onQuickPreviewTable,
+                onOpenSqlEditorFile = onOpenSqlEditorFile,
+                onOpenFullDatabaseManager = onOpenDatabaseManager,
+            )
+            if (showCreateSqlDbDialog) {
+                CreateSqliteDatabaseDialog(
+                    onDismiss = { showCreateSqlDbDialog = false },
+                    onCreate = { dbName, preset ->
+                        showCreateSqlDbDialog = false
+                        onCreateSqliteDb(dbName, preset)
+                    },
+                )
+            }
+            return
+        }
+
         LiquidGlassTopBarContainer {
             Column {
                 Row(
@@ -689,6 +782,10 @@ fun PreviewPane(
                                 settings.allowContentAccess = false
                                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                                setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                                    onWebViewScroll(scrollY, oldScrollY)
+                                }
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {

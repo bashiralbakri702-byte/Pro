@@ -176,9 +176,16 @@ fun AiProjectBuilderScreen(
 
     var inputText by remember { mutableStateOf("") }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showConnectionSettingsSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var projectPendingDownload by remember { mutableStateOf<GeneratedPhpProject?>(null) }
     var filePendingDownload by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(state.health.status, state.health.technicalErrorDetail) {
+        if (state.health.status == ConnectionStatus.ERROR && !state.health.technicalErrorDetail.isNullOrBlank()) {
+            showDiagnostics = true
+        }
+    }
 
     LaunchedEffect(codeContext) {
         if (codeContext != null) {
@@ -364,8 +371,8 @@ fun AiProjectBuilderScreen(
                                 health = state.health,
                                 onClick = {
                                     showDiagnostics = !showDiagnostics
-                                    if (state.health.status == ConnectionStatus.IDLE || showDiagnostics) {
-                                        aiViewModel.checkConnectionHealth()
+                                    if (state.health.status == ConnectionStatus.IDLE) {
+                                        aiViewModel.checkConnectionHealth(isExplicitRetry = false)
                                     }
                                 },
                             )
@@ -469,7 +476,12 @@ fun AiProjectBuilderScreen(
                     ConnectionDiagnosticsBanner(
                         visible = showDiagnostics,
                         health = state.health,
-                        onRetest = { aiViewModel.checkConnectionHealth() },
+                        onRetest = { aiViewModel.checkConnectionHealth(isExplicitRetry = true) },
+                        onOpenConnectionSettings = { showConnectionSettingsSheet = true },
+                        onCopyTechnicalError = { _ ->
+                            clipboard.setText(AnnotatedString(aiViewModel.buildDiagnosticClipboardReport()))
+                            onShowMessage("تم نسخ تقرير الخطأ التقني إلى الحافظة")
+                        },
                         onDismiss = { showDiagnostics = false },
                     )
 
@@ -775,6 +787,37 @@ fun AiProjectBuilderScreen(
                 onShowMessage("تم مسح سجل محادثات ProAi")
             },
             onDismiss = { showHistorySheet = false },
+        )
+    }
+
+    if (showConnectionSettingsSheet) {
+        ProAiConnectionSettingsSheet(
+            health = state.health,
+            selectedTier = state.modelTier,
+            initialCustomDebugToken = aiViewModel.getSavedCustomDebugToken(),
+            onSelectTier = { tier ->
+                aiViewModel.selectModelTier(tier)
+                aiViewModel.checkConnectionHealth(isExplicitRetry = true)
+            },
+            onRetestConnection = { aiViewModel.checkConnectionHealth(isExplicitRetry = true) },
+            onCopyFullReport = {
+                clipboard.setText(AnnotatedString(aiViewModel.buildDiagnosticClipboardReport()))
+                onShowMessage("تم نسخ التقرير التشخيصي الكامل إلى الحافظة")
+            },
+            onGeneratePhoneDebugToken = {
+                val token = aiViewModel.generateAndActivatePhoneDebugToken()
+                clipboard.setText(AnnotatedString(token))
+                onShowMessage("تم توليد ونسخ رمز App Check Debug — أضفه في لوحة Firebase ثم اضغط فحص")
+                token
+            },
+            onCopyDebugToken = { token ->
+                clipboard.setText(AnnotatedString(token))
+                onShowMessage("تم نسخ رمز App Check Debug إلى الحافظة")
+            },
+            onApplyCustomDebugToken = { token -> aiViewModel.applyCustomAppCheckDebugToken(token) },
+            onClearCustomDebugToken = { aiViewModel.clearCustomAppCheckDebugToken() },
+            onShowMessage = onShowMessage,
+            onDismiss = { showConnectionSettingsSheet = false },
         )
     }
 }

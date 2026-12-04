@@ -20,8 +20,10 @@ android {
     versionCode = 1
     versionName = "1.0"
 
-    val enableProAi = !(project.findProperty("disableProAi")?.toString()?.equals("true", ignoreCase = true) ?: false)
-    buildConfigField("boolean", "ENABLE_PRO_AI", enableProAi.toString())
+    val disableProAi = providers.gradleProperty("disableProAi")
+      .map { it.equals("true", ignoreCase = true) }
+      .getOrElse(false)
+    buildConfigField("boolean", "ENABLE_PRO_AI", (!disableProAi).toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -119,3 +119,39 @@ data class SqliteQueryHistoryEntry(
     val dbFile: String = "",
     val isPinned: Boolean = false,
 )
+
+enum class WorkspacePreviewMode(val label: String) {
+    WEB("معاينة الويب"),
+    SQL("معاينة SQL"),
+}
+
+data class SqlStatementPreviewResult(
+    val index: Int,
+    val sql: String,
+    val isQuery: Boolean,
+    val columns: List<String> = emptyList(),
+    val rows: List<List<String>> = emptyList(),
+    val affectedRows: Int = 0,
+    val durationMs: Long = 0L,
+    val message: String = "",
+    val isError: Boolean = false,
+)
+
+data class SqlScriptExecutionPreview(
+    val sourceLabel: String,
+    val dbRelativePath: String,
+    val executedSql: String,
+    val statements: List<SqlStatementPreviewResult>,
+    val totalDurationMs: Long,
+    val timestampMs: Long = System.currentTimeMillis(),
+) {
+    val hasErrors: Boolean
+        get() = statements.any { it.isError }
+
+    val successCount: Int
+        get() = statements.count { !it.isError }
+
+    val resultSetCount: Int
+        get() = statements.count { !it.isError && it.columns.isNotEmpty() }
+}
+

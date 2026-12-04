@@ -40,8 +40,35 @@ class NoAiEditionRobolectricTest {
     }
 
     @Test
-    fun defaultBuildKeepsProAiEnabled() {
-        assertTrue("Default build must keep ProAi enabled for the owner", AppFeatures.isProAiEnabled)
+    fun defaultBuildRestoresProAiEnabled() {
+        assertTrue("Default build must keep ProAi enabled", AppFeatures.isProAiEnabled)
+    }
+
+    @Test
+    fun proAiModeShowsProAiControlsInHub() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = PhpStudioViewModel(app)
+
+        composeTestRule.setContent {
+            PhpStudioTheme {
+                ProjectsHubScreen(
+                    viewModel = vm,
+                    aiViewModel = null,
+                    codeContext = null,
+                    projects = emptyList(),
+                    serverState = ServerRuntimeState.Stopped,
+                    isImporting = false,
+                    proAiEnabled = true,
+                    onOpenWorkspace = { _, _ -> },
+                    onOpenRemoteServers = {},
+                    onOpenAiBuilder = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("open_ai_builder_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("liquid_nav_item_PRO_AI").assertIsDisplayed()
     }
 
     @Test
@@ -70,7 +97,7 @@ class NoAiEditionRobolectricTest {
         // ProAi banner, shortcut tile, and floating nav item are completely hidden
         assertTrue(composeTestRule.onAllNodesWithTag("hub_ai_builder_card").fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithTag("open_ai_builder_btn").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeTestRule.onAllNodesWithTag("nav_item_PRO_AI").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithTag("liquid_nav_item_PRO_AI").fetchSemanticsNodes().isEmpty())
 
         // All core features remain visible and balanced
         composeTestRule.onNodeWithTag("home_centered_shortcuts_deck").assertIsDisplayed()
@@ -95,14 +122,15 @@ class NoAiEditionRobolectricTest {
             createdId = id
         }
         pumpUntil { createdId != null }
-        vm.openWorkspace(createdId!!, WorkspaceTab.EDITOR)
+        val projectId = requireNotNull(createdId)
+        vm.openWorkspace(projectId, WorkspaceTab.EDITOR)
         pumpUntil { vm.workspace.value.activeFilePath == "index.php" }
 
         composeTestRule.setContent {
             PhpStudioTheme {
                 val state by vm.workspace.collectAsState()
                 WorkspaceScreen(
-                    projectId = createdId!!,
+                    projectId = projectId,
                     initialTab = WorkspaceTab.EDITOR,
                     viewModel = vm,
                     workspaceState = state,

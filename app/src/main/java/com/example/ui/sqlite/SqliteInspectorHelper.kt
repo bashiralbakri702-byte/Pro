@@ -760,6 +760,151 @@ object SqliteInspectorHelper {
     }
 
     /**
+     * Executes a full multi-statement SQL script against [dbFile] and captures detailed
+     * per-statement results (all SELECT/PRAGMA tables + DDL/DML confirmations + errors)
+     * for the Live SQL Preview environment.
+     */
+    suspend fun executeSqlScript(
+        dbFile: File,
+        sql: String,
+        sourceLabel: String = "queries.sql",
+        dbRelativePath: String = dbFile.name,
+    ): SqlScriptExecutionPreview = withContext(Dispatchers.IO) {
+        val totalStart = System.currentTimeMillis()
+        if (!dbFile.exists()) {
+            createDatabase(dbFile)
+        }
+        val statements = splitSqlStatements(sql)
+        if (statements.isEmpty()) {
+            return@withContext SqlScriptExecutionPreview(
+                sourceLabel = sourceLabel,
+                dbRelativePath = dbRelativePath,
+                executedSql = sql,
+                statements = listOf(
+                    SqlStatementPreviewResult(
+                        index = 1,
+                        sql = sql.trim(),
+                        isQuery = false,
+                        message = "لا توجد أوامر SQL قابلة للتنفيذ في الملف.",
+                        isError = true,
+                    ),
+                ),
+                totalDurationMs = System.currentTimeMillis() - totalStart,
+            )
+        }
+
+        val results = mutableListOf<SqlStatementPreviewResult>()
+        try {
+            SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { db ->
+                db.execSQL("PRAGMA foreign_keys = ON;")
+                statements.forEachIndexed { idx, stmt ->
+                    val stmtStart = System.currentTimeMillis()
+                    val isQuery = stmt.startsWith("SELECT", true) ||
+                        stmt.startsWith("PRAGMA", true) ||
+                        stmt.startsWith("EXPLAIN", true) ||
+                        stmt.startsWith("WITH", true)
+                    try {
+                        if (isQuery) {
+                            db.rawQuery(stmt, null).use { cursor ->
+                                val cols = cursor.columnNames.toList()
+                                val rows = mutableListOf<List<String>>()
+                                var guard = 0
+                                while (cursor.moveToNext() && guard++ < 250) {
+                                    val row = ArrayList<String>(cols.size)
+                                    for (i in cols.indices) {
+                                        val v = when (cursor.getType(i)) {
+                                            Cursor.FIELD_TYPE_NULL -> "NULL"
+                                            Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(i).toString()
+                                            Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(i).toString()
+                                            Cursor.FIELD_TYPE_BLOB -> "[BLOB]"
+                                            else -> cursor.getString(i) ?: ""
+                                        }
+                                        row += v
+                                    }
+                                    rows += row
+                                }
+                                val elapsed = System.currentTimeMillis() - stmtStart
+                                results += SqlStatementPreviewResult(
+                                    index = idx + 1,
+                                    sql = stmt,
+                                    isQuery = true,
+                                    columns = cols,
+                                    rows = rows,
+                                    durationMs = elapsed,
+                                    message = "تم جلب ${rows.size} صف (${cols.size} عمود) خلال ${elapsed}ms",
+                                )
+                            }
+                        } else {
+                            db.execSQL(stmt)
+                            val changes = scalarInt(db, "SELECT changes()")
+                            val elapsed = System.currentTimeMillis() - stmtStart
+                            val msg = if (changes > 0) {
+                                "تم التنفيذ بنجاح ($changes صف متأثر) خلال ${elapsed}ms"
+                            } else {
+                                "تم التنفيذ بنجاح خلال ${elapsed}ms"
+                            }
+                            results += SqlStatementPreviewResult(
+                                index = idx + 1,
+                                sql = stmt,
+                                isQuery = false,
+                                affectedRows = changes,
+                                durationMs = elapsed,
+                                message = msg,
+                            )
+                        }
+                    } catch (stmtErr: Exception) {
+                        results += SqlStatementPreviewResult(
+                            index = idx + 1,
+                            sql = stmt,
+                            isQuery = isQuery,
+                            durationMs = System.currentTimeMillis() - stmtStart,
+                            message = "خطأ SQL: ${stmtErr.message}",
+                            isError = true,
+                        )
+                    }
+                }
+            }
+        } catch (dbErr: Exception) {
+            results += SqlStatementPreviewResult(
+                index = results.size + 1,
+                sql = sql.trim(),
+                isQuery = false,
+                durationMs = System.currentTimeMillis() - totalStart,
+                message = "تعذر فتح قاعدة البيانات المحلية: ${dbErr.message}",
+                isError = true,
+            )
+        }
+
+        SqlScriptExecutionPreview(
+            sourceLabel = sourceLabel,
+            dbRelativePath = dbRelativePath,
+            executedSql = sql,
+            statements = results,
+            totalDurationMs = System.currentTimeMillis() - totalStart,
+        )
+    }
+
+    /**
+     * Lightweight SQL formatter for quick readability inside the SQL Code Editor.
+     */
+    fun formatSqlScript(sql: String): String {
+        val clauses = listOf(
+            "SELECT", "FROM", "WHERE", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "JOIN",
+            "GROUP BY", "HAVING", "ORDER BY", "LIMIT", "OFFSET", "VALUES", "SET",
+        )
+        var out = sql.trim().replace(Regex("[ \\t]+"), " ")
+        clauses.forEach { kw ->
+            val regex = Regex("(?i)(?<!\\n)\\s+\\b${Regex.escape(kw)}\\b")
+            out = out.replace(regex, "\n$kw")
+        }
+        return out.replace(Regex(";\\s*"), ";\n\n").trim()
+    }
+
+    /**
      * Executes real PHP PDO code against the project's SQLite database using the built-in PHP interpreter.
      */
     suspend fun executePhpPdoSnippet(

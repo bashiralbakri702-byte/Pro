@@ -39,11 +39,12 @@ import java.util.UUID
 private const val TAG = "AiProjectBuilderVM"
 
 private const val MODEL_FAST_LITE = "gemini-3.5-flash-lite"
-private const val MODEL_ADVANCED_FLASH = "gemini-3.8-flash"
+private const val MODEL_ADVANCED_FLASH = "gemini-4-hydrogen"
 
 private const val FIRST_TOKEN_FALLBACK_MS = 10_000L
 private const val INFERENCE_IDLE_TIMEOUT_MS = 45_000L
 private const val TOTAL_GENERATION_TIMEOUT_MS = 90_000L
+private const val APP_CHECK_PROBE_TIMEOUT_MS = 10_000L
 private const val HEALTH_PING_TIMEOUT_MS = 15_000L
 
 enum class AiChatMode(val label: String, val subtitle: String) {
@@ -69,8 +70,8 @@ enum class AiModelTier(
     ),
     ADVANCED_FLASH(
         modelId = MODEL_ADVANCED_FLASH,
-        shortLabel = "Flash متقدم",
-        badgeLabel = "Gemini 3.8 Flash",
+        shortLabel = "4 Hydrogen متقدم",
+        badgeLabel = "Gemini 4 Hydrogen",
     ),
 }
 
@@ -85,11 +86,17 @@ enum class ConnectionStatus {
 
 data class ConnectionHealthState(
     val status: ConnectionStatus = ConnectionStatus.IDLE,
+    val failureStage: ConnectionFailureStage = ConnectionFailureStage.NONE,
     val pingMs: Long? = null,
     val lastTtftMs: Long? = null,
     val lastTotalMs: Long? = null,
     val activeModelLabel: String = AiModelTier.FAST_LITE.badgeLabel,
     val detailMessage: String? = null,
+    val technicalErrorDetail: String? = null,
+    val providerLabel: String = appCheckRuntimeStatus.providerModeLabel,
+    val firebaseProjectId: String? = appCheckRuntimeStatus.firebaseProjectId,
+    val vpnActive: Boolean = false,
+    val appCheckVerified: Boolean? = null,
 )
 
 data class GeneratedProjectFile(
@@ -234,6 +241,9 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
             generationConfig = generationConfig {
                 temperature = 0.35f
                 maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
             systemInstruction = builderSystemInstruction,
         )
@@ -259,6 +269,9 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
             generationConfig = generationConfig {
                 temperature = 0.5f
                 maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
             systemInstruction = chatSystemInstruction,
         )
@@ -282,8 +295,11 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         Firebase.ai.generativeModel(
             modelName = MODEL_FAST_LITE,
             generationConfig = generationConfig {
-                maxOutputTokens = 8
+                maxOutputTokens = 32
                 temperature = 0.0f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
         )
     }
@@ -292,14 +308,18 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         Firebase.ai.generativeModel(
             modelName = MODEL_ADVANCED_FLASH,
             generationConfig = generationConfig {
-                maxOutputTokens = 8
+                maxOutputTokens = 256
                 temperature = 0.0f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
             },
         )
     }
 
     private var activeGenerationJob: Job? = null
     private var activeHealthJob: Job? = null
+    private var lastNonThrottleAppCheckError: String? = null
 
     private val _uiState = MutableStateFlow(AiBuilderUiState())
     val uiState: StateFlow<AiBuilderUiState> = _uiState.asStateFlow()
@@ -374,17 +394,99 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun checkConnectionHealth() {
+    fun getSavedCustomDebugToken(): String =
+        getSavedCustomAppCheckDebugToken(getApplication())
+
+    fun generateAndActivatePhoneDebugToken(): String {
+        val (token, status) = generateOrActivatePhoneDebugToken(getApplication())
+        lastNonThrottleAppCheckError = null
+        _uiState.update {
+            it.copy(
+                health = it.health.copy(
+                    providerLabel = status.providerModeLabel,
+                    firebaseProjectId = status.firebaseProjectId,
+                    appCheckVerified = null,
+                    detailMessage = "تم توليد وتفعيل رمز Debug لهذا الهاتف. انسخه وأضفه مرة واحدة في لوحة Firebase App Check (Manage debug tokens) ثم اضغط «فحص الآن».",
+                    technicalErrorDetail = status.lastInitError,
+                ),
+            )
+        }
+        return token
+    }
+
+    fun applyCustomAppCheckDebugToken(token: String) {
+        val status = updateCustomAppCheckDebugToken(getApplication(), token)
+        lastNonThrottleAppCheckError = null
+        _uiState.update {
+            it.copy(
+                health = it.health.copy(
+                    providerLabel = status.providerModeLabel,
+                    firebaseProjectId = status.firebaseProjectId,
+                    appCheckVerified = null,
+                    technicalErrorDetail = status.lastInitError,
+                ),
+            )
+        }
+        activeHealthJob?.cancel()
+        activeHealthJob = null
+        checkConnectionHealth(isExplicitRetry = true)
+    }
+
+    fun clearCustomAppCheckDebugToken() {
+        val status = updateCustomAppCheckDebugToken(getApplication(), null)
+        lastNonThrottleAppCheckError = null
+        _uiState.update {
+            it.copy(
+                health = it.health.copy(
+                    providerLabel = status.providerModeLabel,
+                    firebaseProjectId = status.firebaseProjectId,
+                    appCheckVerified = null,
+                    technicalErrorDetail = status.lastInitError,
+                ),
+            )
+        }
+        activeHealthJob?.cancel()
+        activeHealthJob = null
+        checkConnectionHealth(isExplicitRetry = true)
+    }
+
+    fun buildDiagnosticClipboardReport(): String =
+        ProAiConnectionDiagnostics.buildClipboardReport(
+            health = _uiState.value.health,
+            runtimeStatus = appCheckRuntimeStatus,
+        )
+
+    fun checkConnectionHealth(isExplicitRetry: Boolean = false) {
         if (!com.example.AppFeatures.isProAiEnabled) return
         if (activeHealthJob?.isActive == true) return
         activeHealthJob = viewModelScope.launch {
+            val previousHealth = _uiState.value.health
+            // Clear stale in-memory Firebase RetryManager lockout ("Too many attempts.") on explicit manual retry
+            val runtime = if (
+                isExplicitRetry &&
+                (previousHealth.failureStage == ConnectionFailureStage.APP_CHECK ||
+                    previousHealth.technicalErrorDetail?.contains("Too many attempts", ignoreCase = true) == true)
+            ) {
+                resetAppCheckProviderForRetry(getApplication())
+            } else {
+                appCheckRuntimeStatus
+            }
+            val vpnActive = ProAiConnectionDiagnostics.detectVpnActive(getApplication())
+            val primaryTier = _uiState.value.modelTier
+
             if (!isNetworkAvailable()) {
                 _uiState.update {
                     it.copy(
                         health = it.health.copy(
                             status = ConnectionStatus.OFFLINE,
+                            failureStage = ConnectionFailureStage.NETWORK,
                             pingMs = null,
+                            providerLabel = runtime.providerModeLabel,
+                            firebaseProjectId = runtime.firebaseProjectId,
+                            vpnActive = vpnActive,
+                            appCheckVerified = null,
                             detailMessage = "لا يوجد اتصال بالإنترنت حالياً على الجهاز.",
+                            technicalErrorDetail = "Stage: NETWORK\nProvider: ${runtime.providerModeLabel}\nNetwork: Offline (No active internet transport)",
                         ),
                     )
                 }
@@ -395,13 +497,68 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 it.copy(
                     health = it.health.copy(
                         status = ConnectionStatus.CHECKING,
-                        detailMessage = "جارٍ اختبار سرعة استجابة Gemini 3.5 Flash-Lite...",
+                        failureStage = ConnectionFailureStage.NONE,
+                        providerLabel = runtime.providerModeLabel,
+                        firebaseProjectId = runtime.firebaseProjectId,
+                        vpnActive = vpnActive,
+                        detailMessage = "جارٍ التحقق من مصادقة App Check (${runtime.providerModeLabel})...",
+                        technicalErrorDetail = null,
                     ),
                 )
             }
 
+            // Stage 2: Explicit App Check token probe to isolate attestation issues before model ping
+            try {
+                withTimeout(APP_CHECK_PROBE_TIMEOUT_MS) {
+                    probeAppCheckToken(forceRefresh = false)
+                }
+                lastNonThrottleAppCheckError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "App Check token probe failed", e)
+                if (!ProAiConnectionDiagnostics.isAppCheckThrottleError(e)) {
+                    lastNonThrottleAppCheckError = "${e.javaClass.simpleName}: ${e.localizedMessage ?: e.message ?: "Unknown"}"
+                }
+                val report = ProAiConnectionDiagnostics.classifyException(
+                    error = e,
+                    stageHint = ConnectionFailureStage.APP_CHECK,
+                    providerName = runtime.providerModeLabel,
+                    modelId = primaryTier.modelId,
+                    vpnActive = vpnActive,
+                    projectId = runtime.firebaseProjectId,
+                    previousRootError = lastNonThrottleAppCheckError,
+                )
+                _uiState.update {
+                    it.copy(
+                        health = it.health.copy(
+                            status = ConnectionStatus.ERROR,
+                            failureStage = report.stage,
+                            pingMs = null,
+                            providerLabel = runtime.providerModeLabel,
+                            firebaseProjectId = runtime.firebaseProjectId,
+                            vpnActive = vpnActive,
+                            appCheckVerified = false,
+                            detailMessage = report.userMessage,
+                            technicalErrorDetail = report.technicalDetails,
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    health = it.health.copy(
+                        status = ConnectionStatus.CHECKING,
+                        appCheckVerified = true,
+                        detailMessage = "تم التحقق من App Check — جارٍ اختبار سرعة ${primaryTier.badgeLabel}...",
+                    ),
+                )
+            }
+
+            // Stage 3: Gemini AI Logic health ping with explicit thinkingConfig and failover
             val startedAt = SystemClock.elapsedRealtime()
-            val primaryTier = _uiState.value.modelTier
             val primaryPingModel = if (primaryTier == AiModelTier.ADVANCED_FLASH) {
                 fallbackHealthPingModel
             } else {
@@ -411,7 +568,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 var testedTier = primaryTier
                 val response = try {
                     withTimeout(HEALTH_PING_TIMEOUT_MS) {
-                        primaryPingModel.generateContent("OK")
+                        primaryPingModel.generateContent("Reply with OK")
                     }
                 } catch (primaryErr: Exception) {
                     if (primaryErr is CancellationException) throw primaryErr
@@ -427,7 +584,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                             healthPingModel
                         }
                         withTimeout(HEALTH_PING_TIMEOUT_MS) {
-                            secondaryModel.generateContent("OK")
+                            secondaryModel.generateContent("Reply with OK")
                         }
                     } else {
                         throw primaryErr
@@ -442,13 +599,19 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                             modelTier = testedTier,
                             health = it.health.copy(
                                 status = status,
+                                failureStage = ConnectionFailureStage.NONE,
                                 pingMs = elapsed,
                                 activeModelLabel = testedTier.badgeLabel,
+                                providerLabel = runtime.providerModeLabel,
+                                firebaseProjectId = runtime.firebaseProjectId,
+                                vpnActive = vpnActive,
+                                appCheckVerified = true,
                                 detailMessage = if (status == ConnectionStatus.FAST) {
                                     "الاتصال ممتاز وسريع (${elapsed}ms) عبر ${testedTier.badgeLabel}."
                                 } else {
                                     "الاتصال يعمل لكن الشبكة بطيئة نسبياً (${elapsed}ms)."
                                 },
+                                technicalErrorDetail = null,
                             ),
                         )
                     }
@@ -457,20 +620,32 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                         it.copy(
                             health = it.health.copy(
                                 status = ConnectionStatus.ERROR,
+                                failureStage = ConnectionFailureStage.GEMINI_API,
                                 pingMs = elapsed,
                                 detailMessage = "استجاب الخادم برد فارغ.",
+                                technicalErrorDetail = "Stage: GEMINI_API\nProvider: ${runtime.providerModeLabel}\nModel: ${testedTier.modelId}\nMessage: Empty response text returned from health ping.",
                             ),
                         )
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Connection health probe timed out", e)
+                val report = ProAiConnectionDiagnostics.classifyException(
+                    error = e,
+                    stageHint = ConnectionFailureStage.NETWORK,
+                    providerName = runtime.providerModeLabel,
+                    modelId = primaryTier.modelId,
+                    vpnActive = vpnActive,
+                    projectId = runtime.firebaseProjectId,
+                )
                 _uiState.update {
                     it.copy(
                         health = it.health.copy(
                             status = ConnectionStatus.ERROR,
+                            failureStage = report.stage,
                             pingMs = null,
                             detailMessage = "انتهت مهلة الفحص (15 ثانية). تحقق من استقرار الإنترنت.",
+                            technicalErrorDetail = report.technicalDetails,
                         ),
                     )
                 }
@@ -478,12 +653,23 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Connection health probe failed", e)
+                val report = ProAiConnectionDiagnostics.classifyException(
+                    error = e,
+                    stageHint = ConnectionFailureStage.GEMINI_API,
+                    providerName = runtime.providerModeLabel,
+                    modelId = primaryTier.modelId,
+                    vpnActive = vpnActive,
+                    projectId = runtime.firebaseProjectId,
+                )
                 _uiState.update {
                     it.copy(
                         health = it.health.copy(
                             status = ConnectionStatus.ERROR,
+                            failureStage = report.stage,
                             pingMs = null,
-                            detailMessage = formatCloudError(e),
+                            appCheckVerified = if (report.stage == ConnectionFailureStage.APP_CHECK) false else it.health.appCheckVerified,
+                            detailMessage = report.userMessage,
+                            technicalErrorDetail = report.technicalDetails,
                         ),
                     )
                 }
@@ -959,6 +1145,16 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 }
 
                 Log.e(TAG, "AI generation timed out", e)
+                val runtime = appCheckRuntimeStatus
+                val vpnActive = ProAiConnectionDiagnostics.detectVpnActive(getApplication())
+                val report = ProAiConnectionDiagnostics.classifyException(
+                    error = e,
+                    stageHint = ConnectionFailureStage.NETWORK,
+                    providerName = runtime.providerModeLabel,
+                    modelId = activeTier.modelId,
+                    vpnActive = vpnActive,
+                    projectId = runtime.firebaseProjectId,
+                )
                 handleTurnFailure(
                     assistantMsgId = assistantMsgId,
                     accumulated = accumulated.toString(),
@@ -968,6 +1164,9 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                     sessionTitle = sessionTitle,
                     prompt = prompt,
                     userFacingError = "استغرقت الاستجابة وقتاً أطول من المتوقع. تحقق من سرعة الإنترنت ثم اضغط إعادة.",
+                    failureStage = report.stage,
+                    technicalErrorDetail = report.technicalDetails,
+                    vpnActive = vpnActive,
                 )
                 return
             } catch (e: CancellationException) {
@@ -992,6 +1191,20 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 }
 
                 Log.e(TAG, "Firebase AI generation failed", e)
+                val runtime = appCheckRuntimeStatus
+                val vpnActive = ProAiConnectionDiagnostics.detectVpnActive(getApplication())
+                if (!ProAiConnectionDiagnostics.isAppCheckThrottleError(e)) {
+                    lastNonThrottleAppCheckError = "${e.javaClass.simpleName}: ${e.localizedMessage ?: e.message ?: "Unknown"}"
+                }
+                val report = ProAiConnectionDiagnostics.classifyException(
+                    error = e,
+                    stageHint = ConnectionFailureStage.GEMINI_API,
+                    providerName = runtime.providerModeLabel,
+                    modelId = activeTier.modelId,
+                    vpnActive = vpnActive,
+                    projectId = runtime.firebaseProjectId,
+                    previousRootError = lastNonThrottleAppCheckError,
+                )
                 handleTurnFailure(
                     assistantMsgId = assistantMsgId,
                     accumulated = accumulated.toString(),
@@ -1000,7 +1213,10 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                     sessionId = sessionId,
                     sessionTitle = sessionTitle,
                     prompt = prompt,
-                    userFacingError = formatCloudError(e),
+                    userFacingError = report.userMessage,
+                    failureStage = report.stage,
+                    technicalErrorDetail = report.technicalDetails,
+                    vpnActive = vpnActive,
                 )
                 return
             }
@@ -1016,6 +1232,9 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
         sessionTitle: String,
         prompt: String,
         userFacingError: String,
+        failureStage: ConnectionFailureStage = ConnectionFailureStage.GEMINI_API,
+        technicalErrorDetail: String? = null,
+        vpnActive: Boolean = false,
     ) {
         val partialClean = accumulated.trim()
         val preservedMsg = if (partialClean.isNotEmpty()) {
@@ -1046,6 +1265,7 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
             null
         }
 
+        val runtime = appCheckRuntimeStatus
         _uiState.update { state ->
             val nextMessages = if (preservedMsg != null) {
                 state.messages.map { if (it.id == assistantMsgId) preservedMsg else it }
@@ -1060,7 +1280,13 @@ class AiProjectBuilderViewModel(application: Application) : AndroidViewModel(app
                 lastFailedPrompt = prompt,
                 health = state.health.copy(
                     status = ConnectionStatus.ERROR,
+                    failureStage = failureStage,
+                    providerLabel = runtime.providerModeLabel,
+                    firebaseProjectId = runtime.firebaseProjectId,
+                    vpnActive = vpnActive,
+                    appCheckVerified = if (failureStage == ConnectionFailureStage.APP_CHECK) false else state.health.appCheckVerified,
                     detailMessage = userFacingError,
+                    technicalErrorDetail = technicalErrorDetail,
                 ),
             )
         }

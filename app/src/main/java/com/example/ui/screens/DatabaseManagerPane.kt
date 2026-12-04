@@ -686,7 +686,7 @@ fun DatabasePane(
                                                 border = BorderStroke(1.dp, Color(0x385CCBFF)),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(150.dp),
+                                                    .height(170.dp),
                                             ) {
                                                 CodeEditorView(
                                                     value = sqlTfv,
@@ -704,16 +704,75 @@ fun DatabasePane(
                                                 )
                                             }
 
-                                            LiquidGlassPrimaryButton(
-                                                onClick = { viewModel.runSqliteQuery() },
-                                                cornerRadius = 16.dp,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("run_sql_btn"),
+                                            // Quick SQL keyword insertion strip for faster mobile editing
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    items(
+                                                        listOf(
+                                                            "SELECT * FROM ",
+                                                            "WHERE ",
+                                                            "INNER JOIN ",
+                                                            "ORDER BY ",
+                                                            "GROUP BY ",
+                                                            "LIMIT 25;",
+                                                            "CREATE TABLE ",
+                                                            "INSERT INTO ",
+                                                            "UPDATE ",
+                                                            "DELETE FROM ",
+                                                        ),
+                                                    ) { kw ->
+                                                        Surface(
+                                                            color = LiquidGlassRecessed,
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            border = BorderStroke(0.8.dp, Color(0x385CCBFF)),
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(9.dp))
+                                                                .clickable {
+                                                                    val s = sqlTfv.selection.start.coerceIn(0, sqlTfv.text.length)
+                                                                    val e = sqlTfv.selection.end.coerceIn(s, sqlTfv.text.length)
+                                                                    val nextTxt = sqlTfv.text.substring(0, s) + kw + sqlTfv.text.substring(e)
+                                                                    sqlTfv = TextFieldValue(nextTxt, TextRange(s + kw.length))
+                                                                    viewModel.onSqlInputChange(nextTxt)
+                                                                },
+                                                        ) {
+                                                            Text(
+                                                                text = kw.trim(),
+                                                                fontFamily = JetBrainsMonoFamily,
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = LiquidRimCyan,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("تنفيذ استعلام SQL", color = Color.White, fontWeight = FontWeight.Bold)
+                                                LiquidGlassPrimaryButton(
+                                                    onClick = { viewModel.runSqliteQuery() },
+                                                    cornerRadius = 16.dp,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("run_sql_btn"),
+                                                ) {
+                                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("تنفيذ استعلام SQL", color = Color.White, fontWeight = FontWeight.Bold)
+                                                }
+                                                LiquidGlassSecondaryButton(
+                                                    onClick = { viewModel.saveCurrentSqlQueryAsFile() },
+                                                    cornerRadius = 16.dp,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                    modifier = Modifier.testTag("save_sql_to_editor_btn"),
+                                                ) {
+                                                    Icon(Icons.Default.Code, contentDescription = null, tint = LiquidRimCyan, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("ملف .sql", color = LiquidRimCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                         }
                                     }

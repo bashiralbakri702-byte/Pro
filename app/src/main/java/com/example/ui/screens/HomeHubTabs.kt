@@ -188,6 +188,7 @@ fun HomeTemplatesTab(
                 StarterTemplate.PHP_FULLSTACK_MVC -> LiquidRimViolet
                 StarterTemplate.HTML_CSS_JS_SITE -> Color(0xFFF59E0B)
                 StarterTemplate.LANDING_PAGE -> Color(0xFFEC4899)
+                StarterTemplate.SQL_LOCAL_LAB -> ServerEmerald
             }
             val icon = when (template) {
                 StarterTemplate.SQLITE_PDO_TASKS -> Icons.Default.Storage
@@ -196,6 +197,7 @@ fun HomeTemplatesTab(
                 StarterTemplate.PHP_FULLSTACK_MVC -> Icons.Default.FolderOpen
                 StarterTemplate.HTML_CSS_JS_SITE -> Icons.Default.Code
                 StarterTemplate.LANDING_PAGE -> Icons.Default.PlayArrow
+                StarterTemplate.SQL_LOCAL_LAB -> Icons.Default.Storage
             }
             val tagText = when (template) {
                 StarterTemplate.SQLITE_PDO_TASKS -> "PHP + SQLite"
@@ -204,6 +206,7 @@ fun HomeTemplatesTab(
                 StarterTemplate.PHP_FULLSTACK_MVC -> "Full-Stack MVC"
                 StarterTemplate.HTML_CSS_JS_SITE -> "HTML5 + JS"
                 StarterTemplate.LANDING_PAGE -> "Modern UI"
+                StarterTemplate.SQL_LOCAL_LAB -> "SQLite Lab"
             }
 
             LiquidGlassCard(
